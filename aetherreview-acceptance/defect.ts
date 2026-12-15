@@ -1,3 +1,3 @@
 export function isText(value: unknown) {
-  return typeof value === "text";
+  return typeof value === "string";
 }
