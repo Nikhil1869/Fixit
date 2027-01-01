@@ -1,7 +1,11 @@
 "use client";
 import { useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { getAllServiceCategories, getServicesByCategory } from "@/data/homeservices";
+import {
+  formatPriceRange,
+  getAllServiceCategories,
+  getServicesByCategory,
+} from "@/data/homeservices";
 import Link from "next/link";
 import Image from "next/image";
 import { ArrowUpRight, Search } from "lucide-react";
@@ -76,6 +80,11 @@ export default function ServiceList() {
                 <ArrowUpRight size={19} />
               </div>
               <p className="subtle mt-2 text-sm">{s.description}</p>
+              {s.priceGuide && (
+                <p className="mt-3 text-sm font-semibold accent">
+                  Guide: {formatPriceRange(s.priceGuide)} · {s.priceGuide.unit}
+                </p>
+              )}
             </div>
           </Link>
         ))}

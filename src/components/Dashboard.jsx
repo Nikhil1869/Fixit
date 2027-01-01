@@ -241,6 +241,7 @@ export default function Dashboard({ user, initialScope = "mine" }) {
                     </p>
                     <p className="subtle">
                       {b.street}, {b.city}, {b.state}
+                      {b.pinCode ? ` - ${b.pinCode}` : ""}
                     </p>
                   </>
                 ) : b.providerId ? (

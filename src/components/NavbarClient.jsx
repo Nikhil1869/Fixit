@@ -1,9 +1,25 @@
 "use client";
 import Link from "next/link";
-import { useState } from "react";
-import { usePathname } from "next/navigation";
+import { Suspense, useState } from "react";
+import { usePathname, useSearchParams } from "next/navigation";
 import { Menu, X, Wrench } from "lucide-react";
 import SignOut from "@/components/SignOut";
+import { AUTH_ROUTES, withNextPath } from "@/lib/safe-redirect";
+
+function GuestAuthLinks({ path, onNavigate }) {
+  const searchParams = useSearchParams();
+  const nextPath = AUTH_ROUTES.has(path) ? searchParams.get("next") : "";
+  return (
+    <>
+      <Link href={withNextPath("/signin", nextPath)} onClick={onNavigate}>
+        Sign In
+      </Link>
+      <Link className="btn btn-small" href={withNextPath("/signup", nextPath)} onClick={onNavigate}>
+        Get started <span aria-hidden="true">↗</span>
+      </Link>
+    </>
+  );
+}
 
 export default function NavbarClient({ loggedInUser, profileLink }) {
   const [open, setOpen] = useState(false);
@@ -54,14 +70,20 @@ export default function NavbarClient({ loggedInUser, profileLink }) {
           {loggedInUser ? (
             <SignOut />
           ) : (
-            <>
-              <Link href="/signin" onClick={() => setOpen(false)}>
-                Sign In
-              </Link>
-              <Link className="btn btn-small" href="/signup" onClick={() => setOpen(false)}>
-                Get started <span aria-hidden="true">↗</span>
-              </Link>
-            </>
+            <Suspense
+              fallback={
+                <>
+                  <Link href="/signin" onClick={() => setOpen(false)}>
+                    Sign In
+                  </Link>
+                  <Link className="btn btn-small" href="/signup" onClick={() => setOpen(false)}>
+                    Get started <span aria-hidden="true">↗</span>
+                  </Link>
+                </>
+              }
+            >
+              <GuestAuthLinks path={path} onNavigate={() => setOpen(false)} />
+            </Suspense>
           )}
         </nav>
       </div>

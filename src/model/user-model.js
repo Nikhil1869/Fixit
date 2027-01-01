@@ -19,6 +19,7 @@ const userSchema = new Schema({
   street: { type: String },
   city: { type: String },
   state: { type: String },
+  pinCode: { type: String },
   category: { type: String },
   service: { type: String },
   schedule: {

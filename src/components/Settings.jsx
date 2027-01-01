@@ -65,6 +65,20 @@ export default function Settings({ user }) {
                   <input name="state" defaultValue={user.state} maxLength={100} required />
                 </label>
               </div>
+              <label className="field">
+                PIN Code (optional)
+                <input
+                  name="pinCode"
+                  type="text"
+                  inputMode="numeric"
+                  defaultValue={user.pinCode || ""}
+                  maxLength={6}
+                  pattern="[1-9][0-9]{5}"
+                  placeholder="e.g. 500001"
+                  autoComplete="postal-code"
+                  title="Enter a valid 6-digit Indian PIN code."
+                />
+              </label>
             </>
           )}
           {user.service && (

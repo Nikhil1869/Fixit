@@ -21,6 +21,10 @@ const booking = () => ({
 describe("request validation", () => {
   it("accepts supported customer/provider registrations", () => {
     expect(registrationSchema.safeParse(registration).success).toBe(true);
+    expect(registrationSchema.safeParse({ ...registration, pinCode: "" }).success).toBe(true);
+    expect(registrationSchema.safeParse({ ...registration, pinCode: "500001" }).data.pinCode).toBe(
+      "500001",
+    );
     expect(
       registrationSchema.safeParse({
         username: "worker",
@@ -39,6 +43,9 @@ describe("request validation", () => {
     { email: "invalid" },
     { password: "🔐".repeat(30) },
     { service: "InventedService" },
+    { pinCode: "012345" },
+    { pinCode: "12345" },
+    { pinCode: "50001A" },
   ])("rejects invalid registration %j", (change) => {
     expect(registrationSchema.safeParse({ ...registration, ...change }).success).toBe(false);
   });

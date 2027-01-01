@@ -22,12 +22,12 @@ async function checkAccessibility(page) {
 }
 
 const password = "test-only-password-123";
-async function login(page, username) {
+async function login(page, username, expectedUrl = /\/homeservices$/) {
   await page.goto("/signin");
   await page.getByLabel("Username", { exact: true }).fill(username);
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Sign In", exact: true }).click();
-  await expect(page).toHaveURL(/homeservices/);
+  await expect(page).toHaveURL(expectedUrl);
 }
 
 test("registration, login, service request, provider acceptance and customer history", async ({
@@ -52,7 +52,8 @@ test("registration, login, service request, provider acceptance and customer his
     page.getByRole("button", { name: "Sign Up", exact: true }).click(),
   ]);
   expect(registration.status(), await registration.text()).toBe(201);
-  await expect(page).toHaveURL(/signin/);
+  await expect(page).toHaveURL(/\/homeservices$/);
+  await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
   const workerContext = await browser.newContext();
   const workerPage = await workerContext.newPage();
   await workerPage.goto("/signupEmployee");
@@ -67,8 +68,8 @@ test("registration, login, service request, provider acceptance and customer his
     workerPage.getByRole("button", { name: "Sign Up", exact: true }).click(),
   ]);
   expect(providerRegistration.status(), await providerRegistration.text()).toBe(201);
-  await expect(workerPage).toHaveURL(/signin/);
-  await login(page, customer);
+  await expect(workerPage).toHaveURL(/\/homeservices$/);
+  await expect(workerPage.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
   await page.goto("/homeservices/service/Plumber");
   await page.getByRole("link", { name: "Schedule Now" }).click();
   const date = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
@@ -80,7 +81,6 @@ test("registration, login, service request, provider acceptance and customer his
   ).toBeVisible();
   await page.getByRole("link", { name: "View my bookings" }).click();
   await expect(page).toHaveURL(/profile_cu/);
-  await login(workerPage, provider);
   await workerPage.goto("/profile_em");
   const queueTab = workerPage.getByRole("tab", { name: "Available requests" });
   const ordersTab = workerPage.getByRole("tab", { name: "My orders" });
@@ -151,6 +151,183 @@ test("registration, login, service request, provider acceptance and customer his
   await page.goto("/profile_cu");
   await expect(page).toHaveURL(/signin/);
   await workerContext.close();
+});
+
+test("signed-out visitors see open times first and return with chosen date/time after sign-up and sign-in", async ({
+  page,
+  request,
+}) => {
+  const suffix = Date.now().toString();
+  const customer = "flow" + suffix;
+  const acProvider = "actech" + suffix;
+  const seededProvider = await request.post("/api/register", {
+    headers: { origin: "http://127.0.0.1:3100" },
+    data: {
+      username: acProvider,
+      email: acProvider + "@example.test",
+      phone: "9876543210",
+      password,
+      category: "HomeServices",
+      service: "ACTechnician",
+    },
+  });
+  expect(seededProvider.status(), await seededProvider.text()).toBe(201);
+  await page.goto("/homeservices/service/ACTechnician");
+  await expect(page.getByText(/How providers are checked & who comes/i)).toBeVisible();
+  await expect(
+    page.getByText(/does not run background checks.*Once a provider accepts/i),
+  ).toBeVisible();
+  await expect(page.getByText(/How to stay safe:/i)).toBeVisible();
+  await page.getByRole("link", { name: "Schedule Now" }).click();
+  await expect(page).toHaveURL(/\/booking\?service=ACTechnician$/);
+  await expect(page.getByText(/How to stay safe:/i)).toBeVisible();
+  await expect(page.locator("#date")).toHaveAttribute("placeholder", "DD/MM/YYYY");
+  await expect(page.getByText(/Next open day:.*(Today,|Tomorrow,|in \d+ days)/)).toBeVisible();
+  // Throttle /api/availability to prove preloaded slots render immediately without spinning.
+  let releaseAvailability;
+  const availabilityGate = new Promise((resolve) => {
+    releaseAvailability = resolve;
+  });
+  await page.route("**/api/availability*", async (route) => {
+    await availabilityGate;
+    await route.continue().catch(() => {});
+  });
+  await page.locator("#date").click();
+  const calendar = page.locator("#booking-calendar");
+  await expect(calendar).toBeVisible();
+  await checkAccessibility(page);
+  await calendar.locator("button.calendar-day:not([disabled])").first().click();
+  await expect(calendar).not.toBeVisible();
+  await expect(page.locator("#date")).toHaveValue(/^\d{2}\/\d{2}\/\d{4}$/);
+  await expect(page.getByText("Finding available times…")).toHaveCount(0);
+  const chosenSlot = page.locator(".slot-grid button.slot").first();
+  await expect(chosenSlot).toBeVisible();
+  releaseAvailability();
+  await page.unrouteAll({ behavior: "wait" });
+  const chosenTime = (await chosenSlot.textContent()).trim();
+  await chosenSlot.click();
+  await expect(chosenSlot).toHaveAttribute("aria-pressed", "true");
+  await page.setViewportSize({ width: 390, height: 844 });
+  const signInCta = page.getByRole("main").getByRole("link", { name: "Sign in", exact: true });
+  const createCta = page
+    .getByRole("main")
+    .getByRole("link", { name: "Create account", exact: true });
+  const signInBox = await signInCta.boundingBox();
+  const createBox = await createCta.boundingBox();
+  expect(Math.abs(signInBox.y - createBox.y)).toBeLessThan(10);
+  expect(createBox.x).toBeGreaterThan(signInBox.x);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await signInCta.click();
+  await expect(page).toHaveURL(/\/signin\?next=%2Fbooking%3Fservice%3DACTechnician%26date%3D/);
+  await expect(page.getByRole("status")).toContainText("AC Technician");
+  await expect(page).toHaveTitle(/Fixit/);
+  await checkAccessibility(page);
+  await expect(page.getByRole("link", { name: /Get started/ })).toHaveAttribute(
+    "href",
+    new RegExp("^/signup\\?next=%2Fbooking%3Fservice%3DACTechnician%26date%3D"),
+  );
+  await page.getByRole("link", { name: "Create an account" }).click();
+  await expect(page).toHaveURL(/\/signup\?next=%2Fbooking%3Fservice%3DACTechnician%26date%3D/);
+  await page.getByRole("link", { name: /Customer account/ }).click();
+  await expect(page).toHaveURL(
+    /\/signupCustomer\?next=%2Fbooking%3Fservice%3DACTechnician%26date%3D/,
+  );
+  await page.getByLabel("Username", { exact: true }).fill(acProvider);
+  await expect(page.getByLabel("Username", { exact: true })).toHaveAttribute(
+    "aria-invalid",
+    "true",
+  );
+  await expect(
+    page.getByRole("alert").filter({ hasText: "That username is already taken." }).first(),
+  ).toBeVisible();
+  const firstSuggestion = page
+    .locator('[aria-label="Available username suggestions"] button.suggestion-chip')
+    .first();
+  await expect(firstSuggestion).toBeVisible();
+  const suggestedName = (await firstSuggestion.textContent()).trim();
+  await firstSuggestion.click();
+  await expect(page.getByLabel("Username", { exact: true })).toHaveValue(suggestedName);
+  await expect(page.getByText("Username is available.")).toBeVisible();
+  await page.getByLabel("Username", { exact: true }).fill(acProvider);
+  await page.getByLabel("Email", { exact: true }).fill(customer + "@example.test");
+  await page.getByLabel("Phone Number", { exact: true }).fill("9876543210");
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByLabel("Street Address").fill("1 Test Road");
+  await page.getByLabel("City", { exact: true }).fill("Hyderabad");
+  await page.getByLabel("State", { exact: true }).fill("Telangana");
+  await expect(page.getByText(/Shared only with the provider who accepts/i)).toBeVisible();
+  await expect(page.getByText(/Pending requests only show your city/i)).toBeVisible();
+  await page.getByLabel("PIN Code (optional)").fill("500001");
+  await page.getByRole("button", { name: "Sign Up", exact: true }).click();
+  await expect(page.getByLabel("Username", { exact: true })).toHaveAttribute(
+    "aria-invalid",
+    "true",
+  );
+  await expect(
+    page.getByRole("alert").filter({ hasText: "That username is already taken." }).first(),
+  ).toBeVisible();
+  await expect(
+    page.locator('[aria-label="Available username suggestions"] button.suggestion-chip').first(),
+  ).toBeVisible();
+  await page.getByLabel("Username", { exact: true }).fill(customer);
+  await expect(page.getByText("Username is available.")).toBeVisible();
+  await page.route("**/api/register", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await route.continue();
+  });
+  const responsePromise = page.waitForResponse((response) =>
+    response.url().endsWith("/api/register"),
+  );
+  await page.getByRole("button", { name: "Sign Up", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Creating account…" })).toBeDisabled();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Creating your account…" }),
+  ).toBeVisible();
+  const registration = await responsePromise;
+  await page.unroute("**/api/register");
+  expect(registration.status(), await registration.text()).toBe(201);
+  await expect(page).toHaveURL(/\/booking\?service=ACTechnician&date=.*&time=/);
+  await expect(page.getByRole("heading", { name: /Book ACTechnician/ })).toBeVisible();
+  await expect(page.getByText("500001")).toBeVisible();
+  await expect(page.getByText(/₹400–₹1,500/)).toBeVisible();
+  await expect(page.getByRole("button", { name: chosenTime, exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.getByRole("button", { name: "Request booking" })).toBeEnabled();
+  await page.goto("/booking?service=EventPlanner");
+  await expect(
+    page.getByText(/No providers currently have open slots for this service/i),
+  ).toBeVisible();
+  await page.locator("#date").click();
+  await expect(page.locator("#booking-calendar button.calendar-day:not([disabled])")).toHaveCount(
+    0,
+  );
+  await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await expect(page).toHaveURL("http://127.0.0.1:3100/");
+  await page.goto("/homeservices/service/HomeCleaner");
+  await expect(page.getByText(/₹600–₹2,500/).first()).toBeVisible();
+  await expect(page.getByText(/deep cleaning for large flats/i)).toBeVisible();
+  await page.getByRole("link", { name: "Schedule Now" }).click();
+  await expect(page).toHaveURL(/\/booking\?service=HomeCleaner$/);
+  await page.getByRole("main").getByRole("link", { name: "Sign in", exact: true }).click();
+  await expect(page).toHaveURL(/\/signin\?next=%2Fbooking%3Fservice%3DHomeCleaner/);
+  await page.getByLabel("Username", { exact: true }).fill(customer);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Sign In", exact: true }).click();
+  await expect(page).toHaveURL(/\/booking\?service=HomeCleaner/);
+  await expect(page.getByRole("heading", { name: /Book Home Cleaner/ })).toBeVisible();
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await expect(page).toHaveURL("http://127.0.0.1:3100/");
+  await page.goto("/signin?next=https://evil.example/phish");
+  await page.getByLabel("Username", { exact: true }).fill(customer);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Sign In", exact: true }).click();
+  await expect(page).toHaveURL(/\/homeservices$/);
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await expect(page).toHaveURL("http://127.0.0.1:3100/");
+  await login(page, customer);
 });
 
 test("public pages pass automated WCAG checks", async ({ page }) => {

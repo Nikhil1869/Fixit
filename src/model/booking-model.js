@@ -23,6 +23,7 @@ const bookingSchema = new Schema({
   street: { type: String },
   city: { type: String },
   state: { type: String },
+  pinCode: { type: String },
   service: { type: String },
   date: { type: Date, required: true }, // Ensure date is required
   time: { type: String, required: true }, // New field for time
