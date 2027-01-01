@@ -21,7 +21,7 @@
     "bcryptjs": "3.0.3",
     "gpt-tokenizer": "4.1.2",
     "lucide-react": "^1.17.0",
-    "mongoose": "8.24.9",
+    "mongoose": "9.14.2",
     "next": "15.5.29",
     "next-auth": "5.0.0-beta.32",
     "openai": "7.59.0",
@@ -38,7 +38,7 @@
     "axe-core": "4.14.1",
     "eslint": "^9",
     "eslint-config-next": "15.5.29",
-    "mongodb-memory-server": "11.3.0",
+    "mongodb-memory-server": "12.1.0",
     "postcss": "^8",
     "prettier": "3.8.1",
     "tailwindcss": "^3.4.1",
@@ -51,6 +51,10 @@
     "node": ">=24 <25"
   },
   "resolutions": {
-    "next/postcss": "8.5.33"
+    "next/postcss": "8.5.33",
+    "eslint/cross-spawn": "7.1.1",
+    "**/@eslint/eslintrc/js-yaml": "4.3.3",
+    "**/@typescript-eslint/typescript-estree/minimatch": "11.0.33",
+    "**/minimatch/@isaacs/nonrecursive-glob-match": "1.1.15"
   }
 }
