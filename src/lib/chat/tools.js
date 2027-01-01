@@ -27,7 +27,7 @@ export const chatTools = [
     { service: serviceProperty, date: { type: "string" } },
     ["service", "date"],
   ),
-  
+
   tool(
     "my_bookings",
     "Read the signed-in customer's latest 20 bookings, only with explicit sharing permission. Scope must be mine. No user ID argument.",
@@ -39,7 +39,6 @@ export const chatTools = [
     },
     ["scope"],
   ),
-
 ];
 
 // These handlers reuse the application's authenticated read APIs in-process. No
@@ -65,11 +64,13 @@ export async function executeChatTool(name, args, { shareBookings }) {
       snapshotOnly: true,
     };
   }
-  
+
   if (name === "my_bookings") {
     z.object({
       scope: z.literal("mine"),
-    }).strict().parse(args);
+    })
+      .strict()
+      .parse(args);
 
     if (!shareBookings)
       return { error: "Booking sharing is off. Enable it explicitly, or view your Dashboard." };

@@ -20,17 +20,12 @@ export async function dbConnect() {
   if (!cached.promise) {
     cached.promise = mongoose.connect(process.env.MONGODB_URI, mongoConnectionOptions);
   }
-  
-	try {
-  	    cached.conn = await cached.promise;
 
-  	    
+  try {
+    cached.conn = await cached.promise;
 
-      return cached.conn;
-     }
-
-
-    catch {
+    return cached.conn;
+  } catch {
     cached.conn = null;
     cached.promise = null;
     throw new Error("Database connection unavailable.");
