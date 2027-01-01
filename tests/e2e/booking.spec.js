@@ -21,7 +21,7 @@ async function checkAccessibility(page) {
   expect(violations).toEqual([]);
 }
 
-const password = "test-only-password-123";
+const password = crypto.randomUUID();
 async function login(page, username) {
   await page.goto("/signin");
   await page.getByLabel("Username", { exact: true }).fill(username);
