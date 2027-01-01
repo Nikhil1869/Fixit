@@ -226,17 +226,12 @@ test("keyboard forms, accessible semantics and canonical auth origin", async ({
     "true",
   );
   await page.keyboard.press("Tab");
-  if (test.info().project.use.browserName === "webkit") {
-    // This Windows WebKit build skips native anchors for both Tab and Alt+Tab.
-    // Do not pretend a programmatic focus proves native Safari keyboard traversal.
-    await expect(page.getByLabel("Username", { exact: true })).toBeFocused();
-    test.info().annotations.push({
-      type: "limitation",
-      description: "Native anchor traversal needs actual Safari/full keyboard-access verification.",
-    });
-  } else {
-    await expect(page.getByRole("link", { name: "Services", exact: true }).first()).toBeFocused();
+  const navigation = page.getByRole("navigation", { name: "Main navigation" });
+  for (const name of ["Services", "Our team", "Sign In", "Get started"]) {
+    await expect(navigation.getByRole("link", { name })).toBeFocused();
+    await page.keyboard.press("Tab");
   }
+  await expect(page.getByLabel("Username", { exact: true })).toBeFocused();
   const denied = await request.post("/api/register", {
     headers: { origin: "https://untrusted.invalid" },
     data: {},

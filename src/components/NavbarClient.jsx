@@ -45,6 +45,7 @@ export default function NavbarClient({ loggedInUser, profileLink }) {
             <Link
               key={href}
               href={href}
+              tabIndex={0}
               aria-current={path === href ? "page" : undefined}
               onClick={() => setOpen(false)}
             >
@@ -55,10 +56,15 @@ export default function NavbarClient({ loggedInUser, profileLink }) {
             <SignOut />
           ) : (
             <>
-              <Link href="/signin" onClick={() => setOpen(false)}>
+              <Link href="/signin" tabIndex={0} onClick={() => setOpen(false)}>
                 Sign In
               </Link>
-              <Link className="btn btn-small" href="/signup" onClick={() => setOpen(false)}>
+              <Link
+                className="btn btn-small"
+                href="/signup"
+                tabIndex={0}
+                onClick={() => setOpen(false)}
+              >
                 Get started <span aria-hidden="true">↗</span>
               </Link>
             </>
