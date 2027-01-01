@@ -152,8 +152,21 @@ test("registration, login, service request, provider acceptance and customer his
   await page.getByRole("button", { name: "Cancel booking" }).click();
   await expect(page.locator(".status.cancelled")).toBeVisible();
   await workerPage.goto("/settings");
-  for (const checkbox of await workerPage.getByRole("checkbox").all()) await checkbox.uncheck();
-  await workerPage.getByRole("button", { name: "Save settings" }).click();
+  const availabilityDays = workerPage.locator(".schedule-row");
+  await expect(availabilityDays).toHaveCount(7);
+  for (const day of await availabilityDays.all()) {
+    await day.getByRole("checkbox").uncheck();
+    await expect(day.getByText("Closed", { exact: true })).toBeVisible();
+  }
+  const [scheduleResponse] = await Promise.all([
+    workerPage.waitForResponse(
+      (response) =>
+        response.url().endsWith("/api/profile") && response.request().method() === "PATCH",
+    ),
+    workerPage.getByRole("button", { name: "Save settings" }).click(),
+  ]);
+  expect(scheduleResponse.ok()).toBe(true);
+  expect(scheduleResponse.request().postDataJSON().schedule).toEqual([]);
   await expect(workerPage.getByRole("status")).toContainText("Settings saved");
   const availability = await page.request.get(availabilityUrl);
   expect(availability.ok()).toBe(true);

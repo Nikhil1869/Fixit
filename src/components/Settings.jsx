@@ -96,13 +96,14 @@ export default function Settings({ user }) {
                       <input
                         type="checkbox"
                         checked={!!entry}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const checked = e.currentTarget.checked;
                           setDays((old) =>
-                            e.target.checked
+                            checked
                               ? [...old, { day, startHour: 9, endHour: 17 }]
                               : old.filter((d) => d.day !== day),
-                          )
-                        }
+                          );
+                        }}
                       />
                       {name}
                     </label>
