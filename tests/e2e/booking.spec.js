@@ -21,7 +21,13 @@ async function checkAccessibility(page) {
   expect(violations).toEqual([]);
 }
 
-const password = "test-only-password-123";
+const password = crypto.randomUUID();
+const lifecycleServices = {
+  chromium: "Plumber",
+  firefox: "Carpenter",
+  webkit: "Painter",
+  chrome: "Electrician",
+};
 async function login(page, username, expectedUrl = /\/homeservices$/) {
   await page.goto("/signin");
   await page.getByLabel("Username", { exact: true }).fill(username);
@@ -34,6 +40,9 @@ test("registration, login, service request, provider acceptance and customer his
   page,
   browser,
 }) => {
+  // Playwright projects share one replica set. Keep provider pools and queues independent.
+  const service = lifecycleServices[test.info().project.name];
+  expect(service).toBeTruthy();
   const suffix = Date.now().toString();
   const customer = ("customer" + suffix).padEnd(50, "x");
   const provider = ("provider" + suffix).padEnd(50, "x");
@@ -62,7 +71,7 @@ test("registration, login, service request, provider acceptance and customer his
   await workerPage.getByLabel("Phone Number", { exact: true }).fill("9876543210");
   await workerPage.getByLabel("Password", { exact: true }).fill(password);
   await workerPage.locator("#category").selectOption("HomeServices");
-  await workerPage.getByLabel("Service Type").selectOption("Plumber");
+  await workerPage.getByLabel("Service Type").selectOption(service);
   const [providerRegistration] = await Promise.all([
     workerPage.waitForResponse((response) => response.url().endsWith("/api/register")),
     workerPage.getByRole("button", { name: "Sign Up", exact: true }).click(),
@@ -70,9 +79,13 @@ test("registration, login, service request, provider acceptance and customer his
   expect(providerRegistration.status(), await providerRegistration.text()).toBe(201);
   await expect(workerPage).toHaveURL(/\/homeservices$/);
   await expect(workerPage.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
-  await page.goto("/homeservices/service/Plumber");
+  await page.goto(`/homeservices/service/${service}`);
   await page.getByRole("link", { name: "Schedule Now" }).click();
   const date = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+  const availabilityUrl = `/api/availability?service=${service}&date=${date}`;
+  const initialAvailability = await page.request.get(availabilityUrl);
+  expect(initialAvailability.ok()).toBe(true);
+  expect((await initialAvailability.json()).slots).toContainEqual({ time: "12:00", providers: 1 });
   await page.locator("#date").fill(date);
   await page.getByRole("button", { name: "12:00", exact: true }).click();
   await page.getByRole("button", { name: "Request booking" }).click();
@@ -92,15 +105,21 @@ test("registration, login, service request, provider acceptance and customer his
   await workerPage.keyboard.press("Home");
   await expect(queueTab).toBeFocused();
   await expect(queueTab).toHaveAttribute("aria-selected", "true");
-  await workerPage.getByRole("button", { name: "Accept", exact: true }).first().click();
-  await expect(workerPage.getByRole("button", { name: "Accept", exact: true })).toHaveCount(0);
+  const accept = workerPage.getByRole("button", { name: "Accept", exact: true });
+  await expect(accept).toHaveCount(1);
+  const [acceptResponse] = await Promise.all([
+    workerPage.waitForResponse((response) => response.url().endsWith("/api/accepted-booking")),
+    accept.click(),
+  ]);
+  expect(acceptResponse.ok()).toBe(true);
+  await expect(accept).toHaveCount(0);
   await page.goto("/profile_cu/my-bookings");
   await expect(page.getByText(provider, { exact: true })).toBeVisible();
   await page.screenshot({ path: screenshotDir + "/customer-history.png", fullPage: true });
   await page.reload();
   await expect(page.getByText(provider, { exact: true })).toBeVisible();
   const conflict = await page.request.post("/api/booking", {
-    data: { service: "Plumber", date, time: "12:00", requestId: crypto.randomUUID() },
+    data: { service, date, time: "12:00", requestId: crypto.randomUUID() },
   });
   expect(conflict.status()).toBe(409);
   await workerPage.getByRole("tab", { name: "My orders" }).click();
@@ -121,7 +140,7 @@ test("registration, login, service request, provider acceptance and customer his
   await page.screenshot({ path: screenshotDir + "/mobile-dashboard.png" });
   await page.setViewportSize({ width: 1280, height: 720 });
   const cancellable = await page.request.post("/api/booking", {
-    data: { service: "Plumber", date, time: "12:00", requestId: crypto.randomUUID() },
+    data: { service, date, time: "12:00", requestId: crypto.randomUUID() },
   });
   expect(cancellable.status()).toBe(201);
   await workerPage.goto("/profile_em");
@@ -136,7 +155,8 @@ test("registration, login, service request, provider acceptance and customer his
   for (const checkbox of await workerPage.getByRole("checkbox").all()) await checkbox.uncheck();
   await workerPage.getByRole("button", { name: "Save settings" }).click();
   await expect(workerPage.getByRole("status")).toContainText("Settings saved");
-  const availability = await page.request.get("/api/availability?service=Plumber&date=" + date);
+  const availability = await page.request.get(availabilityUrl);
+  expect(availability.ok()).toBe(true);
   expect((await availability.json()).slots).toEqual([]);
   await page.goto("/settings");
   await checkAccessibility(page);

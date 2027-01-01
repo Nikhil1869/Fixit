@@ -52,7 +52,7 @@ try {
   await start();
   browser = await chromium.launch();
   const page = await browser.newPage();
-  const password = "restart-test-password-123";
+  const password = randomUUID();
   for (const [username, additional] of [
     ["restartcustomer", { street: "1 Test Road", city: "Hyderabad", state: "Telangana" }],
     ["restartprovider", { category: "HomeServices", service: "Plumber" }],

@@ -704,7 +704,7 @@ describe("security boundaries and persistence", () => {
     const data = {
       username: "newuser",
       email: "new@example.test",
-      password: "do-not-log-this-password",
+      password: crypto.randomUUID(),
       phone: "9876543210",
       street: "1 Test Road",
       city: "Hyderabad",
