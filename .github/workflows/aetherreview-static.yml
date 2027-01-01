@@ -21,7 +21,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: Nikhil1869/AetherReview
-          ref: 29e0eec056746b909a00206b164c6e187ac47f3b
+          ref: 6ee1c6229149ca683e3701a621d1272086d559d4
           path: reviewer
           persist-credentials: false
       - name: Check out the target base for read-only context
@@ -38,7 +38,7 @@ jobs:
       - name: Install and build trusted reviewer tooling
         working-directory: reviewer
         run: |
-          test "$(git rev-parse HEAD)" = 29e0eec056746b909a00206b164c6e187ac47f3b
+          test "$(git rev-parse HEAD)" = 6ee1c6229149ca683e3701a621d1272086d559d4
           npm ci --ignore-scripts --no-audit --no-fund
           npm run build
       - name: Report setup failure
@@ -52,7 +52,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
-          REVIEWER_SHA: 29e0eec056746b909a00206b164c6e187ac47f3b
+          REVIEWER_SHA: 6ee1c6229149ca683e3701a621d1272086d559d4
           GIT_TERMINAL_PROMPT: "0"
         run: |
           bash "$GITHUB_WORKSPACE/reviewer/scripts/verify-pr.sh"
