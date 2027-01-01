@@ -11,10 +11,15 @@ function GuestAuthLinks({ path, onNavigate }) {
   const nextPath = AUTH_ROUTES.has(path) ? searchParams.get("next") : "";
   return (
     <>
-      <Link href={withNextPath("/signin", nextPath)} onClick={onNavigate}>
+      <Link href={withNextPath("/signin", nextPath)} tabIndex={0} onClick={onNavigate}>
         Sign In
       </Link>
-      <Link className="btn btn-small" href={withNextPath("/signup", nextPath)} onClick={onNavigate}>
+      <Link
+        className="btn btn-small"
+        href={withNextPath("/signup", nextPath)}
+        tabIndex={0}
+        onClick={onNavigate}
+      >
         Get started <span aria-hidden="true">↗</span>
       </Link>
     </>
@@ -61,6 +66,7 @@ export default function NavbarClient({ loggedInUser, profileLink }) {
             <Link
               key={href}
               href={href}
+              tabIndex={0}
               aria-current={path === href ? "page" : undefined}
               onClick={() => setOpen(false)}
             >
@@ -73,10 +79,15 @@ export default function NavbarClient({ loggedInUser, profileLink }) {
             <Suspense
               fallback={
                 <>
-                  <Link href="/signin" onClick={() => setOpen(false)}>
+                  <Link href="/signin" tabIndex={0} onClick={() => setOpen(false)}>
                     Sign In
                   </Link>
-                  <Link className="btn btn-small" href="/signup" onClick={() => setOpen(false)}>
+                  <Link
+                    className="btn btn-small"
+                    href="/signup"
+                    tabIndex={0}
+                    onClick={() => setOpen(false)}
+                  >
                     Get started <span aria-hidden="true">↗</span>
                   </Link>
                 </>
