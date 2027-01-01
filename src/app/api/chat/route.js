@@ -1,47 +1,212 @@
+import { randomUUID } from "node:crypto";
 import { auth } from "@/auth";
 import { dbConnect } from "@/lib/mongo";
-import { rateLimit } from "@/lib/rate-limit";
+import { User } from "@/model/user-model";
 import { errorResponse, HttpError, readJson } from "@/lib/http";
-import { answerChat, chatSchema } from "@/lib/chat/assistant";
-import { providerConfig } from "@/lib/chat/provider";
-import { QUOTA_MESSAGE, withChatLease } from "@/lib/chat/budget";
+import { getAiConfig, getPublicAiCapabilities } from "@/lib/ai/config";
+import { acquireAiLease, getAiHealth, QUOTA_MESSAGE } from "@/lib/ai/quota";
+import { chatRequestSchema, runAgentHarness } from "@/lib/ai/harness";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 40;
-const headers = { "Cache-Control": "private, no-store" };
+
+const jsonHeaders = { "Cache-Control": "private, no-store" };
+
+async function resolveSessionIdentity() {
+  const session = await auth();
+  const id = session?.user?.id;
+  if (session?.error || typeof id !== "string" || !/^[a-f0-9]{24}$/i.test(id)) {
+    return { userId: null, role: "guest" };
+  }
+  await dbConnect();
+  const user = await User.findById(id).select("service").lean();
+  if (!user) return { userId: null, role: "guest" };
+  return { userId: String(user._id), role: user.service ? "provider" : "customer" };
+}
 
 export async function GET() {
-  return Response.json(
-    { available: Boolean(providerConfig()), mode: providerConfig() ? "ai" : "unavailable" },
-    { headers },
-  );
+  const config = getAiConfig();
+  const capabilities = getPublicAiCapabilities(config);
+  let identity = { userId: null, role: "guest" };
+  try {
+    await dbConnect();
+    identity = await resolveSessionIdentity();
+  } catch {
+    identity = { userId: null, role: "guest" };
+  }
+  const session = { signedIn: Boolean(identity.userId), role: identity.role };
+  if (!config.configured) {
+    return Response.json(
+      {
+        available: false,
+        mode: "unavailable",
+        reason: config.enabled ? "not_configured" : "disabled",
+        capabilities,
+        session,
+      },
+      { headers: jsonHeaders },
+    );
+  }
+  try {
+    const health = await getAiHealth(identity.userId);
+    return Response.json({ ...health, capabilities, session }, { headers: jsonHeaders });
+  } catch {
+    return Response.json(
+      { available: false, mode: "unavailable", reason: "db_unavailable", capabilities, session },
+      { headers: jsonHeaders },
+    );
+  }
 }
 
 export async function POST(request) {
-  try {
-    const input = chatSchema.parse(await readJson(request));
-    if (!providerConfig())
-      throw new HttpError(503, "Generative AI is unavailable. The provider is not configured.");
-    await dbConnect();
-    // Shared aggregate caps cannot be bypassed by clearing cookies/spoofing IP headers.
-    await rateLimit("chat:global:minute", 6, 60000);
-    await rateLimit("chat:global:day", 60, 86400000);
-    const session = await auth();
-    if (!session?.error && /^[a-f0-9]{24}$/i.test(session?.user?.id || "")) {
-      await rateLimit(`chat:user:${session.user.id}`, 3, 60000);
-    } else {
-      await rateLimit("chat:anonymous", 3, 60000);
-    }
-    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30000)]);
-    return Response.json(await withChatLease(() => answerChat(input, signal)), { headers });
-  } catch (error) {
-    const response = errorResponse(
-      error?.status === 429 ? new HttpError(429, QUOTA_MESSAGE) : error,
+  const requestId = randomUUID();
+  const startedAt = Date.now();
+  const logOutcome = (status, mode, route) => {
+    console.info(
+      JSON.stringify({
+        event: "ai_chat_request",
+        requestId,
+        status,
+        mode,
+        route,
+        latencyMs: Date.now() - startedAt,
+      }),
     );
-    response.headers.set("Cache-Control", "private, no-store");
-    if (response.status === 429)
-      response.headers.set("Retry-After", String(error.retryAfter || 60));
-    return response;
+  };
+  let raw;
+  try {
+    raw = await readJson(request);
+  } catch (error) {
+    const res = errorResponse(error);
+    res.headers.set("Cache-Control", "private, no-store");
+    return res;
+  }
+
+  let input;
+  try {
+    input = chatRequestSchema.parse(raw);
+  } catch (error) {
+    const res = errorResponse(error);
+    res.headers.set("Cache-Control", "private, no-store");
+    return res;
+  }
+
+  const wantsStream =
+    Boolean(input.stream) || (request.headers.get("accept") || "").includes("text/event-stream");
+  const config = getAiConfig();
+  const signal = AbortSignal.any([
+    request.signal,
+    AbortSignal.timeout(config.limits.requestTimeoutMs),
+  ]);
+
+  let identity = { userId: null, role: "guest" };
+  try {
+    await dbConnect();
+    identity = await resolveSessionIdentity();
+  } catch {
+    // Allow graceful fallback response even when database is temporarily unreachable.
+  }
+
+  if (wantsStream) {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      async start(controller) {
+        const sendEvent = (event, payload) => {
+          try {
+            controller.enqueue(
+              encoder.encode(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`),
+            );
+          } catch {
+            // Client disconnected.
+          }
+        };
+        try {
+          const result = await acquireAiLease(
+            () =>
+              runAgentHarness(
+                { ...input, stream: true },
+                {
+                  userId: identity.userId,
+                  role: identity.role,
+                  signal,
+                  emit: (ev) => {
+                    if (ev.type === "status") sendEvent("status", { label: ev.label });
+                    else if (ev.type === "delta") sendEvent("delta", { text: ev.text });
+                  },
+                },
+              ),
+            signal,
+            8000,
+            "high",
+          );
+          sendEvent("done", result);
+          logOutcome(200, result.mode, result.route);
+        } catch (error) {
+          const status = error?.status || 503;
+          logOutcome(status, "error", "stream");
+          const retryAfter = Math.max(1, Math.ceil(error?.retryAfter || 60));
+          sendEvent("error", {
+            status,
+            message:
+              error instanceof HttpError
+                ? error.message
+                : status === 429
+                  ? QUOTA_MESSAGE
+                  : "The assistant is temporarily unavailable. Please try again.",
+            reason: error?.reason || (status === 429 ? "minute_limit" : "error"),
+            retryAfter: status === 429 ? retryAfter : undefined,
+          });
+        } finally {
+          try {
+            controller.close();
+          } catch {
+            // Already closed.
+          }
+        }
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "private, no-cache, no-transform",
+        Connection: "keep-alive",
+        "x-request-id": requestId,
+      },
+    });
+  }
+
+  try {
+    const result = await acquireAiLease(
+      () =>
+        runAgentHarness(input, {
+          userId: identity.userId,
+          role: identity.role,
+          signal,
+        }),
+      signal,
+    );
+    logOutcome(200, result.mode, result.route);
+    return Response.json(result, { headers: { ...jsonHeaders, "x-request-id": requestId } });
+  } catch (error) {
+    if (error?.status === 429) {
+      const retryAfter = Math.max(1, Math.ceil(error.retryAfter || 60));
+      const reason = error.reason || "minute_limit";
+      const message = error instanceof HttpError && error.reason ? error.message : QUOTA_MESSAGE;
+      logOutcome(429, "limit_reached", reason);
+      return Response.json(
+        { message, mode: "limit_reached", reason, retryAfter },
+        {
+          status: 429,
+          headers: { ...jsonHeaders, "Retry-After": String(retryAfter), "x-request-id": requestId },
+        },
+      );
+    }
+    logOutcome(error?.status || 500, "error", "json");
+    const res = errorResponse(error);
+    res.headers.set("Cache-Control", "private, no-store");
+    res.headers.set("x-request-id", requestId);
+    return res;
   }
 }
