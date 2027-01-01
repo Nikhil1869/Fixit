@@ -10,7 +10,7 @@ export async function POST(request) {
     const booking = await Booking.findOneAndUpdate(
       { _id: bookingId, service: user.service, status: "pending", customerId: { $exists: true } },
       { $addToSet: { declinedBy: user._id } },
-      { new: true },
+      { returnDocument: "after" },
     );
     if (!booking) throw new HttpError(404, "This booking is not available to you.");
     return Response.json({

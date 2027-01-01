@@ -14,8 +14,13 @@ jobs:
       AUTH_URL: http://localhost:3000
       AUTH_TRUST_HOST: "true"
       NEXT_TELEMETRY_DISABLED: "1"
-      GROQ_API_KEY: ""
-      AI_FREE_PLAN_CONFIRMED: "false"
+      AI_PROVIDER: google
+      AI_FREE_TIER_ONLY: "true"
+      AI_ALLOW_PAID_USAGE: "false"
+      GEMINI_API_KEY: ""
+      GEMINI_FAST_MODEL: ""
+      GEMINI_REASONING_MODEL: ""
+      GEMINI_EMBEDDING_MODEL: ""
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020

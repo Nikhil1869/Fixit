@@ -18,13 +18,12 @@
     "format": "prettier --write ."
   },
   "dependencies": {
+    "@google/genai": "^3.12.0",
     "bcryptjs": "3.0.3",
-    "gpt-tokenizer": "4.1.2",
     "lucide-react": "^1.17.0",
-    "mongoose": "8.24.9",
+    "mongoose": "9.14.2",
     "next": "15.5.29",
     "next-auth": "5.0.0-beta.32",
-    "openai": "7.59.0",
     "react": "19.0.9",
     "react-dom": "19.0.9",
     "server-only": "0.0.1",
