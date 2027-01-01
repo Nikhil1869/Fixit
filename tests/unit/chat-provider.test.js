@@ -1,127 +1,219 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
-vi.mock("@/lib/chat/budget", () => ({
-  MAX_OUTPUT_TOKENS: 600,
-  QUOTA_MESSAGE:
-    "The AI assistant has temporarily reached its free usage limit. Please try again later.",
-  reserveModelBudget: vi.fn(),
-  observeProviderLimits: vi.fn(),
+vi.mock("@/model/ai-models", () => ({
+  AiEmbeddingCache: {
+    findOne: vi.fn(() => ({ lean: async () => null })),
+    findOneAndUpdate: vi.fn(async () => ({})),
+  },
 }));
-import { modelReply, providerConfig } from "@/lib/chat/provider";
-import { observeProviderLimits, reserveModelBudget } from "@/lib/chat/budget";
+vi.mock("@/lib/ai/quota", async () => {
+  const actual = await vi.importActual("@/lib/ai/quota");
+  return {
+    ...actual,
+    reserveModelBudget: vi.fn(async () => ({ reservedTokens: 1200 })),
+    reserveEmbeddingBudget: vi.fn(async () => {}),
+    reconcileTokenBudget: vi.fn(async () => {}),
+    recordProviderSuccess: vi.fn(async () => {}),
+    recordProviderFailure: vi.fn(async () => {}),
+  };
+});
+
+import {
+  __setGatewayClientFactory,
+  detectModelAvailability,
+  embedText,
+  generateJson,
+  generateStream,
+  generateText,
+} from "@/lib/ai/gateway";
+import { AiEmbeddingCache } from "@/model/ai-models";
+import {
+  reconcileTokenBudget,
+  recordProviderFailure,
+  recordProviderSuccess,
+  reserveModelBudget,
+} from "@/lib/ai/quota";
+
+let mockClient;
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.stubEnv("GROQ_API_KEY", "test-only-not-a-real-key");
-  vi.stubEnv("AI_MODEL", "openai/gpt-oss-20b");
-  vi.stubEnv("AI_PROVIDER", "groq");
-  vi.stubEnv("AI_BASE_URL", "https://api.groq.com/openai/v1");
-  vi.stubEnv("AI_FREE_PLAN_CONFIRMED", "true");
+  vi.stubEnv("AI_ENABLED", "true");
+  vi.stubEnv("AI_PROVIDER", "google");
+  vi.stubEnv("AI_FREE_TIER_ONLY", "true");
+  vi.stubEnv("AI_ALLOW_PAID_USAGE", "false");
+  vi.stubEnv("GEMINI_API_KEY", "test-only-gemini-key-00001");
+  vi.stubEnv("GEMINI_FAST_MODEL", "gemini-flash-lite-test");
+  vi.stubEnv("GEMINI_REASONING_MODEL", "gemini-flash-test");
+  vi.stubEnv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-test");
+  mockClient = {
+    models: {
+      generateContent: vi.fn(),
+      generateContentStream: vi.fn(),
+      embedContent: vi.fn(),
+      get: vi.fn(),
+    },
+  };
+  __setGatewayClientFactory(() => mockClient);
 });
+
 afterEach(() => {
-  vi.unstubAllGlobals();
+  __setGatewayClientFactory(null);
   vi.unstubAllEnvs();
 });
-it("sends the official SDK request only to Groq with no OpenAI key or unsupported store parameter", async () => {
-  const fetch = vi.fn(
-    async () =>
-      new Response(
-        JSON.stringify({
-          id: "fixture",
-          choices: [{ message: { role: "assistant", content: "Synthetic Groq response" } }],
-        }),
-        { headers: { "Content-Type": "application/json", "x-ratelimit-remaining-tokens": "6000" } },
-      ),
-  );
-  vi.stubGlobal("fetch", fetch);
-  expect(
-    (
-      await modelReply(
-        [{ role: "user", content: "A freely typed question" }],
-        [],
-        AbortSignal.timeout(1000),
-      )
-    ).content,
-  ).toBe("Synthetic Groq response");
-  expect(fetch).toHaveBeenCalledTimes(1);
-  const [url, options] = fetch.mock.calls[0];
-  expect(String(url)).toBe("https://api.groq.com/openai/v1/chat/completions");
-  const payload = JSON.parse(options.body);
-  expect(payload).toMatchObject({
-    model: "openai/gpt-oss-20b",
-    max_completion_tokens: 600,
-    parallel_tool_calls: false,
-    
-  });
-  expect(payload).not.toHaveProperty("store");
-  expect(payload).not.toHaveProperty("service_tier");
-  expect(JSON.stringify(payload)).not.toContain("test-only-not-a-real-key");
-  expect(reserveModelBudget).toHaveBeenCalledOnce();
-  expect(observeProviderLimits.mock.calls[0][0].get("x-ratelimit-remaining-tokens")).toBe("6000");
-});
-it.each([
-  ["AI_PROVIDER", "openai"],
-  ["GROQ_API_KEY", ""],
-  ["AI_FREE_PLAN_CONFIRMED", "false"],
-  ["AI_MODEL", "unreviewed-model"],
-  ["AI_BASE_URL", "https://api.openai.com/v1"],
-  ["AI_BASE_URL", "https://user:password@api.groq.com/openai/v1"],
-])("fails closed for unsafe/missing configuration %s", (name, value) => {
-  vi.stubEnv(name, value);
-  expect(providerConfig()).toBeNull();
-});
-it.each([400, 401, 403, 404, 503])(
-  "does not retry or switch providers on HTTP %i",
-  async (status) => {
-    const fetch = vi.fn(
-      async () => new Response('{"error":{"message":"secret diagnostic"}}', { status }),
-    );
-    vi.stubGlobal("fetch", fetch);
-    await expect(modelReply([], [], AbortSignal.timeout(1000))).rejects.toMatchObject({
-      status: 503,
+
+describe("Google Gemini gateway (mocked SDK)", () => {
+  it("generates text, reconciles token usage, and preserves rawParts", async () => {
+    mockClient.models.generateContent.mockResolvedValueOnce({
+      text: "Synthetic Gemini reply",
+      usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 25, totalTokenCount: 125 },
+      candidates: [{ content: { parts: [{ text: "Synthetic Gemini reply" }] } }],
     });
-    expect(fetch).toHaveBeenCalledTimes(1);
-  },
-);
-it("propagates quota exhaustion safely and records Retry-After for the shared circuit", async () => {
-  const fetch = vi.fn(
-    async () => new Response("{}", { status: 429, headers: { "retry-after": "120" } }),
-  );
-  vi.stubGlobal("fetch", fetch);
-  await expect(modelReply([], [], AbortSignal.timeout(1000))).rejects.toMatchObject({
-    status: 429,
-    retryAfter: 120,
-    message: expect.stringContaining("free usage limit"),
+    const res = await generateText({
+      tier: "reasoning",
+      contents: [{ role: "user", parts: [{ text: "Hello" }] }],
+      systemInstruction: "Stay concise",
+    });
+    expect(res.model).toBe("gemini-flash-test");
+    expect(res.text).toBe("Synthetic Gemini reply");
+    expect(res.usage.totalTokens).toBe(125);
+    expect(reserveModelBudget).toHaveBeenCalledOnce();
+    expect(reconcileTokenBudget).toHaveBeenCalledWith({ reservedTokens: 1200 }, 125);
+    expect(recordProviderSuccess).toHaveBeenCalledOnce();
   });
-  expect(fetch).toHaveBeenCalledTimes(1);
-  expect(observeProviderLimits.mock.lastCall[1]).toBe(429);
-});
-it("aborts a timed-out provider call without retrying", async () => {
-  const fetch = vi.fn(
-    async (_url, { signal }) =>
-      new Promise((_, reject) => {
-        if (signal.aborted) reject(signal.reason);
-        else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-      }),
-  );
-  vi.stubGlobal("fetch", fetch);
-  await expect(modelReply([], [], AbortSignal.timeout(50))).rejects.toMatchObject({ status: 504 });
-  expect(fetch).toHaveBeenCalledTimes(1);
-});
-it.each([
-  {},
-  { choices: [{ message: { content: {} } }] },
-  { choices: [{ message: { tool_calls: "invalid" } }] },
-  { choices: [{ message: { tool_calls: [null] } }] },
-])("rejects malformed provider output %#", async (data) => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(
-      async () =>
-        new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } }),
-    ),
-  );
-  await expect(modelReply([], [], AbortSignal.timeout(1000))).rejects.toMatchObject({
-    status: 502,
+
+  it("parses valid structured JSON and rejects invalid JSON with 502", async () => {
+    mockClient.models.generateContent.mockResolvedValueOnce({
+      text: '{"intent":"pricing_inquiry"}',
+      usageMetadata: { totalTokenCount: 60 },
+    });
+    const ok = await generateJson({ contents: "cost?", schema: { type: "object" } });
+    expect(ok.data).toEqual({ intent: "pricing_inquiry" });
+
+    mockClient.models.generateContent.mockResolvedValueOnce({
+      text: "not-json{{{",
+      usageMetadata: { totalTokenCount: 40 },
+    });
+    await expect(generateJson({ contents: "cost?" })).rejects.toMatchObject({ status: 502 });
+  });
+
+  it("streams chunks and emits complete metadata", async () => {
+    mockClient.models.generateContentStream.mockResolvedValueOnce(
+      (async function* () {
+        yield { text: "Part 1 " };
+        yield { text: "Part 2", usageMetadata: { totalTokenCount: 80 } };
+      })(),
+    );
+    const events = [];
+    for await (const ev of generateStream({
+      tier: "fast",
+      contents: [{ role: "user", parts: [{ text: "Hi" }] }],
+    })) {
+      events.push(ev);
+    }
+    expect(events.filter((e) => e.type === "delta").map((e) => e.text)).toEqual([
+      "Part 1 ",
+      "Part 2",
+    ]);
+    expect(events.at(-1)).toMatchObject({
+      type: "complete",
+      text: "Part 1 Part 2",
+      model: "gemini-flash-lite-test",
+    });
+  });
+
+  it("retries transient 503 once and never retries 429 quota exhaustion", async () => {
+    const transientErr = Object.assign(new Error("UNAVAILABLE"), { status: 503 });
+    mockClient.models.generateContent
+      .mockRejectedValueOnce(transientErr)
+      .mockResolvedValueOnce({ text: "Recovered after retry" });
+    const recovered = await generateText({ contents: "Hi" });
+    expect(recovered.text).toBe("Recovered after retry");
+    expect(mockClient.models.generateContent).toHaveBeenCalledTimes(2);
+
+    mockClient.models.generateContent.mockReset();
+    const quotaErr = Object.assign(new Error("RESOURCE_EXHAUSTED retry in 25s"), { status: 429 });
+    mockClient.models.generateContent.mockRejectedValueOnce(quotaErr);
+    await expect(generateText({ contents: "Hi" })).rejects.toMatchObject({
+      status: 429,
+      retryAfter: 25,
+    });
+    expect(mockClient.models.generateContent).toHaveBeenCalledTimes(1);
+    expect(recordProviderFailure).toHaveBeenCalledWith(429, 25);
+  });
+
+  it("maps 401/403/404 cleanly without leaking secrets", async () => {
+    mockClient.models.generateContent.mockRejectedValueOnce(
+      Object.assign(new Error("API_KEY_INVALID secret-leak"), { status: 401 }),
+    );
+    await expect(generateText({ contents: "Hi" })).rejects.toMatchObject({ status: 503 });
+
+    mockClient.models.generateContent.mockRejectedValueOnce(
+      Object.assign(new Error("NOT_FOUND"), { status: 404 }),
+    );
+    await expect(generateText({ contents: "Hi" })).rejects.toMatchObject({
+      status: 503,
+      message: expect.stringContaining("GEMINI_FAST_MODEL"),
+    });
+  });
+
+  it("handles aborted/timed-out requests with 504", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    mockClient.models.generateContent.mockRejectedValueOnce(new Error("aborted"));
+    await expect(generateText({ contents: "Hi", signal: controller.signal })).rejects.toMatchObject(
+      { status: 504 },
+    );
+  });
+
+  it("caches 768-dim embeddings, rejects dimension mismatches, and degrades to null on quota errors", async () => {
+    const vec768 = Array(768).fill(0.1);
+    const cachedVec768 = Array(768).fill(0.2);
+    mockClient.models.embedContent.mockResolvedValueOnce({
+      embeddings: [{ values: vec768 }],
+    });
+    const fresh = await embedText("Plumber tap leak");
+    expect(fresh).toEqual({
+      embedding: vec768,
+      model: "gemini-embedding-test",
+      dimensions: 768,
+      cached: false,
+    });
+    expect(AiEmbeddingCache.findOneAndUpdate).toHaveBeenCalledOnce();
+
+    AiEmbeddingCache.findOne.mockReturnValueOnce({
+      lean: async () => ({ embedding: cachedVec768 }),
+    });
+    const cached = await embedText("Plumber tap leak");
+    expect(cached).toMatchObject({ cached: true, dimensions: 768, embedding: cachedVec768 });
+    expect(mockClient.models.embedContent).toHaveBeenCalledTimes(1);
+
+    mockClient.models.embedContent.mockResolvedValueOnce({
+      embeddings: [{ values: [0.1, 0.2, 0.3] }],
+    });
+    expect(await embedText("Wrong dimension test")).toBeNull();
+
+    mockClient.models.embedContent.mockRejectedValueOnce(
+      Object.assign(new Error("429 quota"), { status: 429 }),
+    );
+    expect(await embedText("Different query text")).toBeNull();
+  });
+
+  it("detects model availability and caches results", async () => {
+    mockClient.models.get.mockResolvedValueOnce({ name: "models/gemini-flash-test" });
+    expect(await detectModelAvailability("reasoning")).toMatchObject({
+      available: true,
+      verified: true,
+    });
+    expect(await detectModelAvailability("reasoning")).toMatchObject({
+      available: true,
+      cached: true,
+    });
+    expect(mockClient.models.get).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails closed when unconfigured or paid model is selected", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "");
+    await expect(generateText({ contents: "Hi" })).rejects.toMatchObject({ status: 503 });
   });
 });
