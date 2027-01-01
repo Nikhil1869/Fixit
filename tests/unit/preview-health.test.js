@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -69,6 +70,26 @@ describe("Preview database health", () => {
     expect((await GET()).status).toBe(503);
     expect(client.connect).not.toHaveBeenCalled();
     expect(log).not.toHaveBeenCalled();
+  });
+
+  it("matches only the Free-tier configuration with the same key for all workloads", async () => {
+    const key = randomUUID();
+    vi.stubEnv("AI_PROVIDER", "google");
+    vi.stubEnv("AI_FREE_TIER_ONLY", "true");
+    vi.stubEnv("AI_ALLOW_PAID_USAGE", "false");
+    vi.stubEnv("GEMINI_API_KEY", key);
+    vi.stubEnv("GEMINI_FAST_API_KEY", "");
+    vi.stubEnv("GEMINI_EMBEDDING_API_KEY", "");
+    const request = new Request("http://localhost/api/health", {
+      headers: { "x-fixit-gemini-config-proof": createHash("sha256").update(key).digest("hex") },
+    });
+    expect(await (await GET(request)).json()).toEqual({ status: "ok" });
+    expect(log).toHaveBeenCalledWith("Fixit Preview Gemini configuration matched");
+
+    log.mockClear();
+    vi.stubEnv("GEMINI_EMBEDDING_API_KEY", randomUUID());
+    expect((await GET(request)).status).toBe(200);
+    expect(log).not.toHaveBeenCalledWith("Fixit Preview Gemini configuration matched");
   });
 
   it("rejects a collection-only grant and a grant on a second database", async () => {

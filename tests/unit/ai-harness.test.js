@@ -32,7 +32,13 @@ import {
   getAllowedSourceTypesForIntent,
   normalizeKeywords,
 } from "@/lib/ai/rag";
-import { AI_LIMITS, estimateTokens, formatWait, quotaMessage } from "@/lib/ai/quota";
+import {
+  AI_LIMITS,
+  estimateTokens,
+  formatWait,
+  getModelQuotaPolicy,
+  quotaMessage,
+} from "@/lib/ai/quota";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -309,6 +315,8 @@ describe("fallback matching, RAG math, and quota formatting", () => {
     expect(quotaMessage(3600, "daily_limit")).toContain("today's free usage limit");
     expect(quotaMessage(15, "circuit_open")).toContain("temporarily paused");
     expect(AI_LIMITS.embeddingTokensMinute.limit).toBe(24_000);
+    expect(AI_LIMITS.embeddingDay.limit).toBe(800);
+    expect(getModelQuotaPolicy("gemini-helium").rpd).toBe(16);
   });
 });
 

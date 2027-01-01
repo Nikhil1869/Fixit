@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import mongoose from "mongoose";
 import { dbConnect } from "@/lib/mongo";
 
@@ -60,10 +60,35 @@ async function attestPreviewDatabase() {
   }
 }
 
-export async function GET() {
+function verifyPreviewGeminiKey(expectedDigest) {
+  if (!/^[a-f0-9]{64}$/.test(expectedDigest || "")) return;
+  if (
+    process.env.AI_PROVIDER !== "google" ||
+    process.env.AI_FREE_TIER_ONLY !== "true" ||
+    process.env.AI_ALLOW_PAID_USAGE !== "false"
+  )
+    return;
+
+  const key = process.env.GEMINI_API_KEY?.trim();
+  if (!key) return;
+  const keys = [
+    key,
+    process.env.GEMINI_FAST_API_KEY?.trim() || key,
+    process.env.GEMINI_EMBEDDING_API_KEY?.trim() || key,
+  ];
+  const expected = Buffer.from(expectedDigest, "hex");
+  if (
+    keys.every((value) => timingSafeEqual(createHash("sha256").update(value).digest(), expected))
+  ) {
+    console.info("Fixit Preview Gemini configuration matched");
+  }
+}
+
+export async function GET(request) {
   try {
     if (process.env.VERCEL_ENV === "preview") {
       await attestPreviewDatabase();
+      verifyPreviewGeminiKey(request?.headers.get("x-fixit-gemini-config-proof"));
     } else {
       const connection = await dbConnect();
       await connection.connection.db.admin().ping();

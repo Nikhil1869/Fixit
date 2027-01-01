@@ -6,7 +6,7 @@
 - Existing MongoDB **replica set** (`MONGODB_URI`, e.g. Atlas M0 Free Tier). Local Windows MongoDB is standalone and does not support transactions.
 - Separate `AUTH_SECRET` (`>= 32` random chars) for development and production; rotating invalidates active session cookies (see [ai-operations-runbook.md](file:///c:/Users/HP/Downloads/Fixit/Fixit-master/docs/ai-operations-runbook.md)).
 - A **Free-tier** Google AI Studio API key (`GEMINI_API_KEY`) — do **not** attach billing if maintaining a strict ₹0 budget.
-- Verified active Free-tier model IDs: `GEMINI_FAST_MODEL=gemini-3.1-flash-lite` (15 RPM provider / 12 RPM internal), `GEMINI_REASONING_MODEL=gemini-helium` (5 RPM provider / 4 RPM internal, bounded `thinkingBudget: 256`), `GEMINI_EMBEDDING_MODEL=gemini-embedding-2` (100 RPM / 30k TPM provider; 80 RPM / 24k TPM internal, 768 dims).
+- Verified active Free-tier model IDs: `GEMINI_FAST_MODEL=gemini-3.1-flash-lite`, `GEMINI_REASONING_MODEL=gemini-helium`, and `GEMINI_EMBEDDING_MODEL=gemini-embedding-2`. AI Studio lists 500, 20, and 1,000 requests per day, respectively, for the Fixit project. The application caps those models at 400, 16, and 800 requests per day. Check live project quotas in [Google AI Studio](https://aistudio.google.com/rate-limit) before testing.
 
 ## Environment Variables (Vercel / `.env.local`)
 
