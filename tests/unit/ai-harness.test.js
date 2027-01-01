@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
@@ -48,13 +49,16 @@ describe("AI config loading and free-tier enforcement", () => {
   });
 
   it("enables Google Gemini with valid free-tier env settings and optional workload keys", () => {
+    const reasoningKey = randomUUID();
+    const fastKey = randomUUID();
+    const embeddingKey = randomUUID();
     vi.stubEnv("AI_ENABLED", "true");
     vi.stubEnv("AI_PROVIDER", "google");
     vi.stubEnv("AI_FREE_TIER_ONLY", "true");
     vi.stubEnv("AI_ALLOW_PAID_USAGE", "false");
-    vi.stubEnv("GEMINI_API_KEY", "test-reasoning-key-0123456");
-    vi.stubEnv("GEMINI_FAST_API_KEY", "test-fast-key-0123456789");
-    vi.stubEnv("GEMINI_EMBEDDING_API_KEY", "test-embed-key-012345678");
+    vi.stubEnv("GEMINI_API_KEY", reasoningKey);
+    vi.stubEnv("GEMINI_FAST_API_KEY", fastKey);
+    vi.stubEnv("GEMINI_EMBEDDING_API_KEY", embeddingKey);
     vi.stubEnv("GEMINI_FAST_MODEL", "gemini-flash-lite-test");
     vi.stubEnv("GEMINI_REASONING_MODEL", "gemini-flash-test");
     vi.stubEnv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-test");
@@ -63,16 +67,19 @@ describe("AI config loading and free-tier enforcement", () => {
 
     const cfg = getAiConfig();
     expect(cfg.configured).toBe(true);
-    expect(cfg.credentials.reasoning).toBe("test-reasoning-key-0123456");
-    expect(cfg.credentials.fast).toBe("test-fast-key-0123456789");
-    expect(cfg.credentials.embedding).toBe("test-embed-key-012345678");
+    expect(cfg.credentials.reasoning).toBe(reasoningKey);
+    expect(cfg.credentials.fast).toBe(fastKey);
+    expect(cfg.credentials.embedding).toBe(embeddingKey);
     expect(cfg.models.fast).toBe("gemini-flash-lite-test");
     expect(cfg.models.reasoning).toBe("gemini-flash-test");
     expect(cfg.models.embedding).toBe("gemini-embedding-test");
     expect(cfg.limits.maxToolCalls).toBe(4);
     expect(cfg.limits.requestTimeoutMs).toBe(25000);
     // Public capabilities must never leak API keys.
-    expect(JSON.stringify(getPublicAiCapabilities(cfg))).not.toContain("test-reasoning-key");
+    const publicCapabilities = JSON.stringify(getPublicAiCapabilities(cfg));
+    for (const key of [reasoningKey, fastKey, embeddingKey]) {
+      expect(publicCapabilities).not.toContain(key);
+    }
   });
 
   it.each([
@@ -89,7 +96,7 @@ describe("AI config loading and free-tier enforcement", () => {
     vi.stubEnv("AI_PROVIDER", "google");
     vi.stubEnv("AI_FREE_TIER_ONLY", "true");
     vi.stubEnv("AI_ALLOW_PAID_USAGE", "false");
-    vi.stubEnv("GEMINI_API_KEY", "test-valid-key-1234567890");
+    vi.stubEnv("GEMINI_API_KEY", randomUUID());
     vi.stubEnv("GEMINI_REASONING_MODEL", "gemini-flash-test");
     vi.stubEnv("GEMINI_FAST_MODEL", "gemini-flash-lite-test");
     vi.stubEnv(key, val);
@@ -238,6 +245,33 @@ describe("intent classification, model routing, and context builder", () => {
     );
     expect(contents.map((c) => c.role)).toEqual(["user", "model", "user"]);
     expect(contents.at(-1).parts[0].text).toBe("Price?");
+  });
+
+  it("redacts recognized private data from history, summaries, and the latest model input", () => {
+    const email = "synthetic@example.test";
+    const phone = "9876543210";
+    const password = randomUUID();
+    const date = "2027-02-14";
+    const latest = `Use ${email} for a visit on ${date}`;
+    const contents = buildGeminiContents(
+      [
+        { role: "user", content: `password: ${password}` },
+        { role: "assistant", content: `The phone is ${phone}` },
+        { role: "user", content: latest },
+      ],
+      latest,
+    );
+    const system = buildSystemInstruction({
+      language: "en",
+      summary: `The user mentioned ${email}`,
+      memories: [{ kind: "preference", content: `Contact at ${phone}` }],
+    });
+    const modelInput = JSON.stringify({ contents, system });
+    expect(contents).toHaveLength(3);
+    expect(modelInput).toContain(date);
+    for (const secret of [email, phone, password]) {
+      expect(modelInput).not.toContain(secret);
+    }
   });
 });
 

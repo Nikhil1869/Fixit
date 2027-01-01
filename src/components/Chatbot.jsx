@@ -736,8 +736,9 @@ export default function Chatbot({ signedIn = false, role = "guest" }) {
           </div>
         </header>
         <p className="chat-privacy" id="chat-privacy">
-          AI requests are processed by Google Gemini. On the Free tier, Google may use prompts to
-          improve its services — don’t share secrets or unnecessary personal details.
+          Google Gemini processes AI requests. Google may use Free-tier prompts and replies to
+          improve its services, and human reviewers may read them. Keep personal, confidential and
+          sensitive information out of the chat.
         </p>
         <div className="chat-tabs" role="tablist" aria-label="Assistant panels">
           <button

@@ -91,12 +91,21 @@ export function detectPromptInjection(text) {
   return INJECTION_PATTERN.test(String(text || ""));
 }
 
-export function redactForLogs(text) {
+export function redactSensitiveText(text) {
   return String(text || "")
     .replace(/\bAIza[0-9A-Za-z_-]{10,}/g, "[REDACTED_GOOGLE_KEY]")
     .replace(/\b(?:sk-|gsk_)[a-zA-Z0-9_-]{10,}/g, "[REDACTED_KEY]")
     .replace(/mongodb(?:\+srv)?:\/\/\S+/gi, "[REDACTED_URI]")
+    .replace(
+      /\b(?:password|auth_secret|gemini_api_key|api[_ -]?key|access[_ -]?token)\s*[:=]\s*\S+/gi,
+      "[REDACTED_CREDENTIAL]",
+    )
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[REDACTED_EMAIL]")
-    .replace(/\+?\d[\d ()-]{7,}\d/g, "[REDACTED_PHONE]")
-    .slice(0, 200);
+    .replace(/\+?\d[\d ()-]{7,}\d/g, (value) =>
+      value.replace(/\D/g, "").length >= 10 ? "[REDACTED_PHONE]" : value,
+    );
+}
+
+export function redactForLogs(text) {
+  return redactSensitiveText(text).slice(0, 200);
 }

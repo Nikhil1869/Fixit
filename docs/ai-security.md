@@ -27,6 +27,8 @@
 
 The assistant UI clearly informs users:
 
-> "AI requests are processed by Google Gemini. On the Free tier, Google may use prompts to improve its services — don't share secrets or unnecessary personal details."
+> Google Gemini processes AI requests. Google may use Free-tier prompts and replies to improve its services, and human reviewers may read them. Keep personal, confidential and sensitive information out of the chat.
+
+Fixit redacts recognized contact details and credential patterns from model context and embeddings. Pattern matching cannot identify every type of personal information. See the [Gemini API terms](https://ai.google.dev/gemini-api/terms).
 
 Users must explicitly opt in before booking summaries or persistent AI memories are stored or shared.

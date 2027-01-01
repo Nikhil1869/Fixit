@@ -1,6 +1,7 @@
 import "server-only";
 import { languageInstruction } from "@/lib/ai/language";
 import { getAiConfig } from "@/lib/ai/config";
+import { redactSensitiveText } from "@/lib/ai/safety";
 
 export function buildSystemInstruction({
   language,
@@ -65,7 +66,7 @@ ${policyLines.join("\n")}
         .join("\n")}`,
     );
   }
-  return sections.join("\n\n");
+  return redactSensitiveText(sections.join("\n\n"));
 }
 
 export function buildGeminiContents(messages, latestUserText) {
@@ -75,19 +76,20 @@ export function buildGeminiContents(messages, latestUserText) {
     ? messages.slice(-Math.min(8, config.limits.maxHistoryMessages))
     : [];
   const trimmed = [];
-  let charSum = String(latestUserText || "").length;
+  const latest = redactSensitiveText(latestUserText).trim();
+  let charSum = latest.length;
   for (let i = recent.length - 1; i >= 0; i -= 1) {
     const m = recent[i];
     if (!m || (m.role !== "user" && m.role !== "assistant")) continue;
-    const text = String(m.content || "").trim();
+    const text = redactSensitiveText(m.content).trim();
     if (!text) continue;
     if (charSum + text.length > Math.min(8000, config.limits.maxConversationChars)) break;
     charSum += text.length;
     trimmed.unshift({ role: m.role === "assistant" ? "model" : "user", parts: [{ text }] });
   }
   const last = trimmed.at(-1);
-  if (!last || last.role !== "user" || last.parts[0].text !== String(latestUserText).trim()) {
-    trimmed.push({ role: "user", parts: [{ text: String(latestUserText).trim() }] });
+  if (!last || last.role !== "user" || last.parts[0].text !== latest) {
+    trimmed.push({ role: "user", parts: [{ text: latest }] });
   }
   return trimmed;
 }

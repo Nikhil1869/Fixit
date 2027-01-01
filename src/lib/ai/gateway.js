@@ -3,6 +3,7 @@ import { FunctionCallingConfigMode, GoogleGenAI } from "@google/genai";
 import { HttpError } from "@/lib/http";
 import { AiEmbeddingCache } from "@/model/ai-models";
 import { getAiConfig } from "@/lib/ai/config";
+import { redactSensitiveText } from "@/lib/ai/safety";
 import {
   estimateTokens,
   hashDigest,
@@ -375,9 +376,7 @@ export async function embedText(
 ) {
   const config = getAiConfig();
   if (!config.configured || !config.models.embedding) return null;
-  const normalized = String(text || "")
-    .trim()
-    .slice(0, 4000);
+  const normalized = redactSensitiveText(text).trim().slice(0, 4000);
   if (!normalized) return null;
   const model = config.models.embedding;
   const expectedDim = config.limits.embeddingDimensions;

@@ -172,7 +172,7 @@ describe("Google Gemini gateway (mocked SDK)", () => {
     mockClient.models.embedContent.mockResolvedValueOnce({
       embeddings: [{ values: vec768 }],
     });
-    const fresh = await embedText("Plumber tap leak");
+    const fresh = await embedText("Plumber tap leak synthetic@example.test");
     expect(fresh).toEqual({
       embedding: vec768,
       model: "gemini-embedding-test",
@@ -180,11 +180,14 @@ describe("Google Gemini gateway (mocked SDK)", () => {
       cached: false,
     });
     expect(AiEmbeddingCache.findOneAndUpdate).toHaveBeenCalledOnce();
+    expect(mockClient.models.embedContent).toHaveBeenCalledWith(
+      expect.objectContaining({ contents: "Plumber tap leak [REDACTED_EMAIL]" }),
+    );
 
     AiEmbeddingCache.findOne.mockReturnValueOnce({
       lean: async () => ({ embedding: cachedVec768 }),
     });
-    const cached = await embedText("Plumber tap leak");
+    const cached = await embedText("Plumber tap leak another@example.test");
     expect(cached).toMatchObject({ cached: true, dimensions: 768, embedding: cachedVec768 });
     expect(mockClient.models.embedContent).toHaveBeenCalledTimes(1);
 
