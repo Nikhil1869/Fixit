@@ -13,6 +13,14 @@ export async function doCredentialSignIn(formData) {
       password: formData.get("password"),
       redirect: false,
     });
+    if (typeof response === "string") {
+      const parsed = new URL(response, "http://localhost");
+      if (parsed.searchParams.has("error")) {
+        return {
+          error: { message: "Unable to sign in. Check your credentials or try again later." },
+        };
+      }
+    }
     return { ok: true };
   } catch (error) {
     return { error: { message: "Unable to sign in. Check your credentials or try again later." } };

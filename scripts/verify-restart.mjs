@@ -17,8 +17,13 @@ const env = {
   AUTH_SECRET: randomBytes(48).toString("base64"),
   AUTH_URL: origin,
   AUTH_TRUST_HOST: "true",
-  GROQ_API_KEY: "",
-  AI_FREE_PLAN_CONFIRMED: "false",
+  AI_PROVIDER: "google",
+  AI_FREE_TIER_ONLY: "true",
+  AI_ALLOW_PAID_USAGE: "false",
+  GEMINI_API_KEY: "",
+  GEMINI_FAST_MODEL: "",
+  GEMINI_REASONING_MODEL: "",
+  GEMINI_EMBEDDING_MODEL: "",
 };
 let server;
 let browser;
@@ -47,7 +52,7 @@ try {
   await start();
   browser = await chromium.launch();
   const page = await browser.newPage();
-  const password = "restart-test-password-123";
+  const password = randomUUID();
   for (const [username, additional] of [
     ["restartcustomer", { street: "1 Test Road", city: "Hyderabad", state: "Telangana" }],
     ["restartprovider", { category: "HomeServices", service: "Plumber" }],

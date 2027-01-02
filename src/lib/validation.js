@@ -2,6 +2,14 @@ import { z } from "zod";
 import { getServiceByName, getServicesByCategory } from "@/data/homeservices";
 
 const text = (max) => z.string().trim().min(1).max(max);
+const pinCode = z.preprocess(
+  (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+  z
+    .string()
+    .trim()
+    .regex(/^[1-9][0-9]{5}$/, "Enter a valid 6-digit Indian PIN code.")
+    .optional(),
+);
 export const credentialsSchema = z.object({
   username: text(50).regex(/^[a-zA-Z0-9_.-]+$/),
   password: z
@@ -25,6 +33,7 @@ export const registrationSchema = credentialsSchema
     street: text(200).optional(),
     city: text(100).optional(),
     state: text(100).optional(),
+    pinCode,
     category: text(80).optional(),
     service: text(80).optional(),
   })
@@ -83,6 +92,7 @@ export const profileSchema = z
     street: text(200).optional(),
     city: text(100).optional(),
     state: text(100).optional(),
+    pinCode,
     schedule: scheduleSchema.optional(),
   })
   .strict();

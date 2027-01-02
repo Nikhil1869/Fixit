@@ -42,6 +42,7 @@ export async function POST(request) {
         street: user.street,
         city: user.city,
         state: user.state,
+        ...(user.pinCode ? { pinCode: user.pinCode } : {}),
       });
     } catch (error) {
       if (error?.code !== 11000) throw error;

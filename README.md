@@ -4,13 +4,22 @@ FIXIT is a team-built service platform. Customers find a service and request an
 available visit; providers manage their hours, accept requests and record progress.
 This portfolio extension improves security, booking consistency and usability.
 
-The new read-only generative assistant uses GroqCloud's Free plan through a private
-server API. The UI, conversation context, catalog/availability tools and authorized
-booking summaries are implemented and mock-tested. **Live model verification is
-pending; no live AI calls were made during implementation.** See
-[chatbot setup](docs/CHATBOT_SETUP.md), [architecture](docs/CHATBOT_ARCHITECTURE.md)
-and [test report](docs/CHATBOT_TEST_REPORT.md). It requires a private `GROQ_API_KEY`,
-not an OpenAI key, and fails closed without confirmed Free-plan configuration.
+Fixit AI Assistant 2.0 is a strictly read-only, ₹0 free-tier assistant powered
+exclusively by **Google Gemini** (`@google/genai` + Gemini Embeddings) behind a
+modular agent harness (`src/lib/ai/*`), MongoDB-backed persistent conversations,
+consent-gated long-term/semantic memory, hybrid catalog/policy RAG, SSE streaming,
+multilingual support (EN/HI/TE/Hinglish), and honest deterministic fallback when
+`GEMINI_API_KEY` is absent or quota-exhausted. **Live Gemini verification is
+blocked/pending until a free-tier `GEMINI_API_KEY` and active model IDs are added
+to `.env.local` / Vercel; no live Gemini calls were made during implementation.**
+See:
+
+- [Fixit AI Architecture](docs/fixit-ai-architecture.md)
+- [Memory Design](docs/ai-memory-design.md)
+- [Tool Registry](docs/ai-tool-registry.md)
+- [AI Security & Privacy](docs/ai-security.md)
+- [AI Evaluation Benchmark](docs/ai-evaluation.md)
+- [AI Deployment & Rollback](docs/ai-deployment.md)
 
 **Local verification is recorded in [PHASE_REPORT.md](PHASE_REPORT.md). Public
 deployment and relicensing await the team's agreement. No live demo is claimed.**
@@ -132,6 +141,8 @@ Actual local application with synthetic test accounts:
 - [Architecture](ARCHITECTURE.md), [database/migration](DATABASE_DESIGN.md), [API](API.md)
 - [Security](SECURITY.md), [testing](TESTING.md), [performance](PERFORMANCE.md)
 - [Deployment](DEPLOYMENT.md), [changelog](CHANGELOG.md), [contributions](CONTRIBUTIONS.md)
+- [Fixit AI 2.0 Architecture](docs/fixit-ai-architecture.md), [memory](docs/ai-memory-design.md), [tools](docs/ai-tool-registry.md)
+- [AI Security](docs/ai-security.md), [evaluation](docs/ai-evaluation.md), [AI deployment](docs/ai-deployment.md)
 - [Interview and resume preparation](INTERVIEW_PREPARATION.md)
 - [Technical case study](docs/TECHNICAL_CASE_STUDY.md) and [release readiness](docs/FINAL_RELEASE_READINESS.md)
 

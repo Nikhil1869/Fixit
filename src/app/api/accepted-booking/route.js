@@ -31,14 +31,14 @@ export async function POST(request) {
           $set: { status: "accepted", providerId: user._id },
           $push: { history: { status: "accepted", actorId: user._id, at: new Date() } },
         },
-        { new: true, session },
+        { returnDocument: "after", session },
       );
       if (!booking) throw new HttpError(404, "This booking is not available to you.");
       // Touch the provider in the transaction so schedule edits cannot race this check.
       const provider = await User.findByIdAndUpdate(
         user._id,
         { $inc: { scheduleVersion: 1 } },
-        { new: true, session },
+        { returnDocument: "after", session },
       );
       if (
         !provider ||
@@ -69,6 +69,7 @@ export async function POST(request) {
             street: booking.street,
             city: booking.city,
             state: booking.state,
+            ...(booking.pinCode ? { pinCode: booking.pinCode } : {}),
             service: booking.service,
             date: booking.date,
             time: booking.time,

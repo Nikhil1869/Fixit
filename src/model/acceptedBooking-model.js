@@ -19,6 +19,7 @@ const AcceptedBookingSchema = new Schema({
   street: { type: String, required: false },
   city: { type: String, required: false },
   state: { type: String, required: false },
+  pinCode: { type: String, required: false },
   service: { type: String, required: false },
   date: { type: Date, required: true },
   time: { type: String, required: true }, // ✅ Ensure time is required
