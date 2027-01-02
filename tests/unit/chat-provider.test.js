@@ -164,6 +164,27 @@ describe("Google Gemini gateway (mocked SDK)", () => {
     await expect(generateText({ contents: "Hi", signal: controller.signal })).rejects.toMatchObject(
       { status: 504 },
     );
+    expect(mockClient.models.generateContent).not.toHaveBeenCalled();
+    expect(reserveModelBudget).not.toHaveBeenCalled();
+  });
+
+  it("uses Helium's supported minimal thinking level and no interactive HTTP retry", async () => {
+    vi.stubEnv("GEMINI_REASONING_MODEL", "gemini-helium");
+    mockClient.models.generateContent.mockRejectedValueOnce(
+      Object.assign(new Error("Unavailable"), { status: 503 }),
+    );
+    await expect(
+      generateText({ contents: "Plan", maxOutputTokens: 480, retry: false }),
+    ).rejects.toMatchObject({ status: 503 });
+    expect(mockClient.models.generateContent).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        model: "gemini-helium",
+        config: expect.objectContaining({
+          thinkingConfig: { thinkingLevel: "MINIMAL" },
+          maxOutputTokens: 480,
+        }),
+      }),
+    );
   });
 
   it("caches 768-dim embeddings, rejects dimension mismatches, and degrades to null on quota errors", async () => {

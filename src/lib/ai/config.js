@@ -76,6 +76,7 @@ export function getAiConfig() {
       harness: boolEnv("AI_HARNESS_ENABLED", true),
       directCommands: boolEnv("AI_DIRECT_COMMANDS_ENABLED", true),
       modelRouting: boolEnv("AI_MODEL_ROUTING_ENABLED", true),
+      interactiveReasoning: boolEnv("AI_INTERACTIVE_REASONING_ENABLED", true),
       toolCalling: boolEnv("AI_TOOL_CALLING_ENABLED", true),
       memory: boolEnv("AI_MEMORY_ENABLED", true),
       persistentMemory: boolEnv("AI_PERSISTENT_MEMORY_ENABLED", true),

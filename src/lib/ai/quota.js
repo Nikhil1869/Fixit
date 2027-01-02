@@ -158,10 +158,12 @@ export async function withAiLease(fn) {
   try {
     return await fn();
   } finally {
-    await controls().updateOne(
-      { _id: CONTROL_ID, owner },
-      { $set: { leaseUntil: 0, updatedAt: new Date() }, $unset: { owner: "" } },
-    );
+    await controls()
+      .updateOne(
+        { _id: CONTROL_ID, owner },
+        { $set: { leaseUntil: 0, updatedAt: new Date() }, $unset: { owner: "" } },
+      )
+      .catch(() => {});
   }
 }
 
@@ -170,6 +172,7 @@ export async function acquireAiLease(fn, signal, maxWaitMs = 8000, priority = "n
   const deadline = Date.now() + effectiveWait;
   const sleepMs = priority === "high" ? 200 : 350;
   while (true) {
+    signal?.throwIfAborted();
     try {
       return await withAiLease(fn);
     } catch (error) {

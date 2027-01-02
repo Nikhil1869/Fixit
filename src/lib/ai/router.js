@@ -175,7 +175,7 @@ export function classifyIntent(message, { pagePath = "", priorMessages = [] } = 
   ) {
     return {
       intent: "booking_assistance",
-      direct: false,
+      direct: true,
       responseStyle: "detailed",
       confidence: 0.85,
       pageService,
@@ -215,6 +215,19 @@ export function classifyIntent(message, { pagePath = "", priorMessages = [] } = 
       direct: true,
       responseStyle: "concise",
       confidence: 0.9,
+      pageService,
+    };
+  }
+  if (
+    /\b(plan|prioritize|sequence|tradeoffs?|trade-offs?|coordinate)\b/i.test(text) &&
+    findMatchingServices(text).length >= 2
+  ) {
+    return {
+      intent: "maintenance_guidance",
+      complexPlanning: true,
+      direct: false,
+      responseStyle: "standard",
+      confidence: 0.85,
       pageService,
     };
   }
@@ -347,44 +360,39 @@ export function selectRoute(classification, { hasAi = true, config = getAiConfig
   if (classification.intent === "greeting") {
     return { route: "direct_greeting", tier: null, useRag: false, useTools: false };
   }
-  if (config.features.directCommands && classification.direct) {
+  if (
+    classification.intent === "booking_assistance" ||
+    (config.features.directCommands && classification.direct)
+  ) {
     return { route: "direct_tool", tier: null, useRag: false, useTools: true };
   }
   if (!hasAi) {
     return { route: "fallback_deterministic", tier: null, useRag: true, useTools: false };
   }
-  if (!config.features.modelRouting) {
+  if (
+    config.features.modelRouting &&
+    config.features.interactiveReasoning &&
+    classification.complexPlanning &&
+    config.models.fast !== config.models.reasoning
+  ) {
     return {
       route: "gemini_reasoning",
       tier: "reasoning",
       useRag: true,
-      useTools: config.features.toolCalling,
-    };
-  }
-  // Use Gemini Flash-Lite (15 RPM provider / 12 RPM internal, ~2s) for ordinary interactive routes;
-  // reserve Helium (5 RPM provider / 4 RPM internal, thinking model) for complex booking planning.
-  if (
-    [
-      "faq",
-      "pricing_inquiry",
-      "provider_inquiry",
-      "general_conversation",
-      "maintenance_guidance",
-      "service_discovery",
-      "availability_inquiry",
-    ].includes(classification.intent)
-  ) {
-    return {
-      route: "rag_gemini_lite",
-      tier: "fast",
-      useRag: classification.intent !== "general_conversation",
-      useTools: config.features.toolCalling && classification.intent !== "general_conversation",
+      useTools: false,
     };
   }
   return {
-    route: "gemini_reasoning",
-    tier: "reasoning",
-    useRag: true,
-    useTools: config.features.toolCalling,
+    route: "rag_gemini_lite",
+    tier: "fast",
+    useRag: classification.intent !== "general_conversation",
+    useTools:
+      config.features.toolCalling &&
+      [
+        "availability_inquiry",
+        "service_discovery",
+        "maintenance_guidance",
+        "service_comparison",
+      ].includes(classification.intent),
   };
 }

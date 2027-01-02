@@ -383,17 +383,38 @@ export function filterSupportingCitations(answerText, ragChunks = []) {
   return cited.slice(0, 3);
 }
 
+let lastKeywordSyncAt = 0;
+let keywordSync;
+
 export async function retrieveKnowledge(
   query,
-  { limit = 4, sourceTypes = null, minScore = null, useEmbeddings = true, signal } = {},
+  {
+    limit = 4,
+    sourceTypes = null,
+    minScore = null,
+    useEmbeddings = true,
+    signal,
+    onEmbeddingCall,
+  } = {},
 ) {
   const config = getAiConfig();
-  if (!config.features.rag) return [];
+  if (!config.features.rag || signal?.aborted) return [];
   const trimmed = String(query || "").trim();
   if (!trimmed) return [];
 
   // Lazy incremental sync ensures authoritative catalog/policies are always indexed.
-  await syncKnowledgeIndex({ withEmbeddings: false }).catch(() => {});
+  if (Date.now() - lastKeywordSyncAt > 60_000 && !keywordSync) {
+    keywordSync = syncKnowledgeIndex({ withEmbeddings: false })
+      .then(() => {
+        lastKeywordSyncAt = Date.now();
+      })
+      .catch(() => {})
+      .finally(() => {
+        keywordSync = null;
+      });
+  }
+  await keywordSync;
+  if (signal?.aborted) return [];
 
   const filter =
     Array.isArray(sourceTypes) && sourceTypes.length ? { sourceType: { $in: sourceTypes } } : {};
@@ -426,6 +447,7 @@ export async function retrieveKnowledge(
         taskType: "RETRIEVAL_QUERY",
         priority: "high",
         signal,
+        onModelCall: onEmbeddingCall,
       });
       queryEmbedding = embedded?.embedding || null;
       queryModel = embedded?.model || config.models.embedding;

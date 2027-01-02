@@ -186,10 +186,18 @@ export async function compressConversationSummary(userId, conversationId) {
 
 export async function saveMemory(
   userId,
-  { kind = "episodic", key = "", content, provenance = "conversation", importance = 3, signal },
+  {
+    kind = "episodic",
+    key = "",
+    content,
+    provenance = "conversation",
+    importance = 3,
+    signal,
+    withEmbedding = true,
+  },
 ) {
   const config = getAiConfig();
-  if (!config.features.memory || !config.features.persistentMemory) return null;
+  if (!config.features.memory || !config.features.persistentMemory || signal?.aborted) return null;
   if (!isObjectId(userId)) return null;
   const consent = await getUserConsent(userId);
   if (config.features.memoryConsentRequired && !consent.persistentMemoryEnabled) return null;
@@ -202,7 +210,7 @@ export async function saveMemory(
   let embedding;
   let embeddingModel;
   let embeddingDimensions;
-  if (config.models.embedding && config.features.hybridSearch) {
+  if (withEmbedding && config.models.embedding && config.features.hybridSearch) {
     const res = await embedText(cleaned, {
       taskType: "RETRIEVAL_DOCUMENT",
       priority: "normal",
@@ -214,6 +222,7 @@ export async function saveMemory(
       embeddingDimensions = res.dimensions || res.embedding.length;
     }
   }
+  if (signal?.aborted) return null;
   const expiresAt = new Date(Date.now() + MEMORY_TTL_MS);
   const saved = await AiMemory.findOneAndUpdate(
     { userId, contentHash },
@@ -236,7 +245,7 @@ export async function saveMemory(
 export async function retrieveRelevantMemories(
   userId,
   query,
-  { limit = 4, minScore = 0.15, signal } = {},
+  { limit = 4, minScore = 0.15, signal, onEmbeddingCall } = {},
 ) {
   const config = getAiConfig();
   if (!config.features.memory || !config.features.persistentMemory) return [];
@@ -268,6 +277,7 @@ export async function retrieveRelevantMemories(
         taskType: "RETRIEVAL_QUERY",
         priority: "high",
         signal,
+        onModelCall: onEmbeddingCall,
       });
       queryEmbedding = embedded?.embedding || null;
       queryModel = embedded?.model || config.models.embedding;

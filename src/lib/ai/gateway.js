@@ -1,5 +1,5 @@
 import "server-only";
-import { FunctionCallingConfigMode, GoogleGenAI } from "@google/genai";
+import { FunctionCallingConfigMode, GoogleGenAI, ThinkingLevel } from "@google/genai";
 import { HttpError } from "@/lib/http";
 import { AiEmbeddingCache } from "@/model/ai-models";
 import { getAiConfig } from "@/lib/ai/config";
@@ -18,6 +18,7 @@ import {
 
 const clients = new Map();
 const availabilityCache = new Map();
+const requestEmbeddings = new WeakMap();
 let clientFactory = null;
 
 // Test hook only — allows deterministic mocked SDK tests without hitting external networks.
@@ -47,7 +48,11 @@ function getClient(workload = "reasoning") {
   if (clientFactory) return clientFactory({ apiKey, workload, config });
   const cacheKey = `${workload}:${hashDigest(apiKey).slice(0, 12)}`;
   if (!clients.has(cacheKey)) {
-    clients.set(cacheKey, new GoogleGenAI({ apiKey }));
+    // The application owns retry policy and charges each interactive model dispatch once.
+    clients.set(
+      cacheKey,
+      new GoogleGenAI({ apiKey, httpOptions: { retryOptions: { attempts: 1 } } }),
+    );
   }
   return clients.get(cacheKey);
 }
@@ -133,8 +138,9 @@ function buildConfig({
     ...(responseMimeType ? { responseMimeType } : {}),
     ...(responseJsonSchema ? { responseJsonSchema } : {}),
   };
-  // Bound thinking tokens on Gemini thinking models (e.g. gemini-helium) so visible replies aren't starved.
-  if (/helium|thinking/i.test(String(model || ""))) {
+  if (model === "gemini-helium") {
+    cfg.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
+  } else if (/thinking/i.test(String(model || ""))) {
     cfg.thinkingConfig = { thinkingBudget: 256 };
   }
   if (Array.isArray(tools) && tools.length > 0) {
@@ -183,7 +189,7 @@ function extractTextAndCalls(response, { trim = true } = {}) {
   const parts = response?.candidates?.[0]?.content?.parts || [];
   if (!text) {
     text = parts
-      .filter((p) => typeof p?.text === "string")
+      .filter((p) => !p?.thought && typeof p?.text === "string")
       .map((p) => p.text)
       .join("");
   }
@@ -210,6 +216,8 @@ export async function generateText({
   maxOutputTokens,
   userId = null,
   signal,
+  retry = true,
+  onModelCall,
 }) {
   const config = getAiConfig();
   const model = resolveModel(tier, config);
@@ -221,13 +229,17 @@ export async function generateText({
   const inputEstimate = estimateTokens({ systemInstruction, contents, tools });
   const timeoutSignal = AbortSignal.timeout(config.limits.requestTimeoutMs);
   const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+  if (combinedSignal.aborted)
+    throw await normalizeGatewayError(combinedSignal.reason, combinedSignal);
   const reservation = await reserveModelBudget(model, inputEstimate, outputCap, userId);
   const client = getClient(tier);
 
   try {
     const response = await withBackoff(
-      () =>
-        client.models.generateContent({
+      () => {
+        combinedSignal.throwIfAborted();
+        onModelCall?.();
+        return client.models.generateContent({
           model,
           contents,
           config: buildConfig({
@@ -239,9 +251,11 @@ export async function generateText({
             maxOutputTokens: outputCap,
             abortSignal: combinedSignal,
           }),
-        }),
-      { maxRetries: 1, signal: combinedSignal },
+        });
+      },
+      { maxRetries: retry ? 1 : 0, signal: combinedSignal },
     );
+    combinedSignal.throwIfAborted();
     await recordProviderSuccess();
     const { text, functionCalls, rawParts } = extractTextAndCalls(response);
     const usage = extractUsage(response?.usageMetadata, inputEstimate, estimateTokens(text));
@@ -315,6 +329,7 @@ export async function* generateStream({
   maxOutputTokens,
   userId = null,
   signal,
+  onModelCall,
 }) {
   const config = getAiConfig();
   const model = resolveModel(tier, config);
@@ -326,6 +341,8 @@ export async function* generateStream({
   const inputEstimate = estimateTokens({ systemInstruction, contents, tools });
   const timeoutSignal = AbortSignal.timeout(config.limits.requestTimeoutMs);
   const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+  if (combinedSignal.aborted)
+    throw await normalizeGatewayError(combinedSignal.reason, combinedSignal);
   const reservation = await reserveModelBudget(model, inputEstimate, outputCap, userId);
   const client = getClient(tier);
 
@@ -335,6 +352,8 @@ export async function* generateStream({
   let usageMetadata = null;
 
   try {
+    combinedSignal.throwIfAborted();
+    onModelCall?.();
     const stream = await client.models.generateContentStream({
       model,
       contents,
@@ -361,6 +380,7 @@ export async function* generateStream({
         yield { type: "delta", text: extracted.text, model };
       }
     }
+    combinedSignal.throwIfAborted();
     await recordProviderSuccess();
     const usage = extractUsage(usageMetadata, inputEstimate, estimateTokens(fullText));
     await reconcileTokenBudget(reservation, usage.totalTokens);
@@ -370,13 +390,26 @@ export async function* generateStream({
   }
 }
 
-export async function embedText(
-  text,
-  { taskType = "RETRIEVAL_DOCUMENT", priority = "normal", signal } = {},
+export function embedText(text, options = {}) {
+  const normalized = redactSensitiveText(text).trim().slice(0, 4000);
+  const signal = options.signal;
+  if (!signal) return embedNormalized(normalized, options);
+  let pending = requestEmbeddings.get(signal);
+  if (!pending) {
+    pending = new Map();
+    requestEmbeddings.set(signal, pending);
+  }
+  const key = (options.taskType || "RETRIEVAL_DOCUMENT") + ":" + normalized;
+  if (!pending.has(key)) pending.set(key, embedNormalized(normalized, options));
+  return pending.get(key);
+}
+
+async function embedNormalized(
+  normalized,
+  { taskType = "RETRIEVAL_DOCUMENT", priority = "normal", signal, onModelCall } = {},
 ) {
   const config = getAiConfig();
-  if (!config.configured || !config.models.embedding) return null;
-  const normalized = redactSensitiveText(text).trim().slice(0, 4000);
+  if (!config.configured || !config.models.embedding || signal?.aborted) return null;
   if (!normalized) return null;
   const model = config.models.embedding;
   const expectedDim = config.limits.embeddingDimensions;
@@ -401,14 +434,17 @@ export async function embedText(
   const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
 
   try {
+    combinedSignal.throwIfAborted();
     await reserveEmbeddingBudget({
       priority,
       tokens: Math.max(16, Math.ceil(normalized.length / 3.5)),
     });
     const client = getClient("embedding");
     const response = await withBackoff(
-      () =>
-        client.models.embedContent({
+      () => {
+        combinedSignal.throwIfAborted();
+        onModelCall?.();
+        return client.models.embedContent({
           model,
           contents: normalized,
           config: {
@@ -416,8 +452,9 @@ export async function embedText(
             taskType,
             abortSignal: combinedSignal,
           },
-        }),
-      { maxRetries: 1, signal: combinedSignal },
+        });
+      },
+      { maxRetries: signal ? 0 : 1, signal: combinedSignal },
     );
     const values = response?.embeddings?.[0]?.values || response?.embedding?.values;
     if (!Array.isArray(values) || values.length !== expectedDim) return null;

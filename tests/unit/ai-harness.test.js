@@ -213,11 +213,26 @@ describe("intent classification, model routing, and context builder", () => {
       tier: "fast",
     });
 
-    const complex = classifyIntent("Cancel my plumber booking tomorrow");
-    expect(selectRoute(complex, { hasAi: true })).toMatchObject({
+    expect(selectRoute(classifyIntent("Cancel my plumber booking tomorrow")).route).toBe(
+      "direct_tool",
+    );
+    const complex = classifyIntent(
+      "Plan the sequence for a plumber and a carpenter repairing a cupboard after a leak.",
+    );
+    const routing = {
+      ...getAiConfig(),
+      models: { fast: "gemini-flash-lite-test", reasoning: "gemini-helium" },
+    };
+    expect(selectRoute(complex, { config: routing })).toMatchObject({
       route: "gemini_reasoning",
       tier: "reasoning",
+      useTools: false,
     });
+    expect(
+      selectRoute(complex, {
+        config: { ...routing, features: { ...routing.features, interactiveReasoning: false } },
+      }).tier,
+    ).toBe("fast");
 
     expect(selectRoute(maintenance, { hasAi: false }).route).toBe("fallback_deterministic");
   });

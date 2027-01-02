@@ -5,6 +5,7 @@ import { HttpError } from "@/lib/http";
 import { getAiConfig } from "@/lib/ai/config";
 import { generateStream, generateText } from "@/lib/ai/gateway";
 import {
+  acquireAiLease,
   getAiHealth,
   getPublicCachedResponse,
   hashDigest,
@@ -163,6 +164,17 @@ async function handleDirectIntent({
       sources: [],
       toolsUsed,
       model: "guardrail",
+    };
+  }
+  if (classification.intent === "booking_assistance") {
+    return {
+      mode: "direct",
+      message:
+        "I can explain Fixit’s booking steps. To request a visit, choose a service and a time on the booking page. A provider must accept before the visit is confirmed. You can manage existing bookings from your Dashboard.",
+      evidence: [],
+      sources: [],
+      toolsUsed,
+      model: "booking-guidance",
     };
   }
   if (classification.followUp) {
@@ -498,164 +510,230 @@ async function handleDirectIntent({
   };
 }
 
+const FAST_FALLBACK_MS = 5500;
+const RESPONSE_BUFFER_MS = 800;
+const MAX_REASONING_MS = 24_000;
+
+async function untilAbort(work, signal) {
+  signal.throwIfAborted();
+  let onAbort;
+  try {
+    return await Promise.race([
+      new Promise((_, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+      work(),
+    ]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 export async function runAgentHarness(
   input,
-  { userId = null, role = "guest", signal = null, emit = null } = {},
+  { userId = null, role = "guest", signal, clientSignal, emit, deadlineMs, requestStartedMs } = {},
 ) {
   const started = Date.now();
   const config = getAiConfig();
+  const deadline = deadlineMs ?? started + config.limits.requestTimeoutMs;
+  const requestSignal = AbortSignal.any(
+    [signal, clientSignal, AbortSignal.timeout(Math.max(0, deadline - started))].filter(Boolean),
+  );
   const parsed = chatRequestSchema.parse(input);
   const latestUserText = parsed.messages.at(-1).content;
-  const requestHash = hashDigest(`${userId || "guest"}:${latestUserText}`);
+  const requestHash = hashDigest(String(userId || "guest") + ":" + latestUserText);
+  const metrics = {
+    modelCalls: 0,
+    embeddingCalls: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    thoughtsTokens: 0,
+    totalTokens: 0,
+    retrievalMs: 0,
+    firstTokenMs: null,
+  };
+  const verifyClient = () => {
+    if (clientSignal?.aborted || (signal?.aborted && signal.reason?.name !== "TimeoutError")) {
+      throw new HttpError(499, "The request was stopped.");
+    }
+  };
+  const optional = (work, fallback, scope = requestSignal) =>
+    untilAbort(work, scope).catch(() => fallback);
 
+  verifyClient();
   if (containsSecret(latestUserText)) {
-    await recordAiUsage({
-      userId,
-      requestHash,
-      status: "error",
-      errorCode: "secret_blocked",
-      latencyMs: Date.now() - started,
-    });
+    await optional(() =>
+      recordAiUsage({
+        userId,
+        requestHash,
+        status: "error",
+        errorCode: "secret_blocked",
+        latencyMs: Date.now() - started,
+      }),
+    );
     throw new HttpError(400, "Please remove credentials or connection strings before sending.");
   }
 
   const language = detectLanguage(latestUserText);
-  const consent = userId ? await getUserConsent(userId).catch(() => null) : null;
-  const memoryConsent = Boolean(consent?.persistentMemoryEnabled);
-  const effectiveShareBookings = Boolean(parsed.shareBookings || consent?.bookingSharingEnabled);
   const priorMessages = parsed.messages.slice(0, -1);
   const classification = classifyIntent(latestUserText, {
     pagePath: parsed.pagePath,
     priorMessages,
   });
+  const routePlan = selectRoute(classification, { hasAi: config.configured, config });
+  const [consent, conversation] = await Promise.all([
+    userId ? optional(() => getUserConsent(userId), null) : null,
+    userId && config.features.memory && config.features.persistentMemory
+      ? optional(() => ensureConversation(userId, parsed.conversationId, latestUserText), null)
+      : null,
+  ]);
+  const memoryConsent = Boolean(consent?.persistentMemoryEnabled);
+  const effectiveShareBookings = Boolean(parsed.shareBookings || consent?.bookingSharingEnabled);
+  const conversationId = conversation ? String(conversation._id) : undefined;
   const authContext = {
     userId,
     role,
-    conversationId: parsed.conversationId || null,
+    conversationId: conversationId || parsed.conversationId || null,
     shareBookings: effectiveShareBookings,
     memoryConsent,
+    signal: requestSignal,
   };
-
-  let conversation = null;
-  if (userId && config.features.memory && config.features.persistentMemory) {
-    conversation = await ensureConversation(userId, parsed.conversationId, latestUserText).catch(
-      () => null,
-    );
-    if (conversation) authContext.conversationId = String(conversation._id);
-  }
-
-  const health = await getAiHealth(userId).catch(() => ({
-    available: false,
-    mode: "unavailable",
-  }));
-  const routePlan = selectRoute(classification, {
-    hasAi: Boolean(config.configured && health.available),
-    config,
+  const respond = (result) => ({
+    ...result,
+    intent: classification.intent,
+    language,
+    conversationId,
+    metrics,
   });
-
-  // Direct deterministic execution (greeting, safety, guardrails, exact commands, follow-ups).
-  if (
-    routePlan.route === "direct_greeting" ||
-    routePlan.route === "direct_safety" ||
-    routePlan.route === "direct_refusal" ||
-    routePlan.route === "direct_tool"
-  ) {
-    const direct = await handleDirectIntent({
-      classification,
-      userMessage: latestUserText,
-      language,
-      authContext,
-      emit,
-      signal,
-    });
-    if (conversation && userId) {
-      await appendConversationTurn(userId, String(conversation._id), {
-        userMessage: latestUserText,
-        assistantMessage: direct.message,
-        evidence: direct.evidence,
-        intent: classification.intent,
-        route: routePlan.route,
-        model: direct.model,
-      }).catch(() => {});
-    }
-    await recordAiUsage({
-      userId,
-      requestHash,
-      intent: classification.intent,
-      route: routePlan.route,
-      model: direct.model,
-      latencyMs: Date.now() - started,
-      fallbackUsed: direct.mode === "fallback",
-      status: "ok",
-      toolsUsed: direct.toolsUsed,
-    });
-    return {
-      ...direct,
-      intent: classification.intent,
-      route: routePlan.route,
-      language,
-      conversationId: conversation ? String(conversation._id) : undefined,
-    };
-  }
-
-  // Retrieve authoritative RAG context (intent-filtered) & user-approved memories.
-  let ragChunks = [];
-  const allowedSourceTypes = getAllowedSourceTypesForIntent(classification.intent);
-  if (routePlan.useRag && config.features.rag && allowedSourceTypes.length > 0) {
-    emit?.({ type: "status", label: "Retrieving Fixit knowledge…" });
-    ragChunks = await retrieveKnowledge(latestUserText, {
-      limit: 4,
-      sourceTypes: allowedSourceTypes,
-      useEmbeddings: Boolean(health.available && config.models.embedding),
-      signal,
-    }).catch(() => []);
-  }
-
-  let memories = [];
-  if (userId && memoryConsent && config.features.memory) {
-    memories = await retrieveRelevantMemories(userId, latestUserText, { limit: 3, signal }).catch(
-      () => [],
-    );
-  }
-
-  // Public non-personalized response cache (never caches authenticated user responses).
-  const cacheEligible = canUsePublicCache(classification.intent, authContext);
-  const cKey = cacheEligible
-    ? publicCacheKey(classification.intent, latestUserText, classification.pageService, language)
-    : null;
-  if (cKey && config.features.requestDeduplication) {
-    const cached = await getPublicCachedResponse(cKey);
-    if (cached?.message) {
-      await recordAiUsage({
+  const record = (fields) =>
+    optional(() =>
+      recordAiUsage({
         userId,
         requestHash,
         intent: classification.intent,
+        latencyMs: Date.now() - started,
+        ...fields,
+      }),
+    );
+  const saveTurn = (message, evidence, route, model) =>
+    conversationId && userId
+      ? optional(() =>
+          appendConversationTurn(userId, conversationId, {
+            userMessage: latestUserText,
+            assistantMessage: message,
+            evidence,
+            intent: classification.intent,
+            route,
+            model,
+          }),
+        )
+      : undefined;
+
+  verifyClient();
+  if (routePlan.route.startsWith("direct_")) {
+    const direct = await optional(
+      () =>
+        handleDirectIntent({
+          classification,
+          userMessage: latestUserText,
+          language,
+          authContext,
+          emit,
+          signal: requestSignal,
+        }),
+      null,
+    );
+    verifyClient();
+    if (!direct) throw new HttpError(504, "The assistant could not complete the lookup in time.");
+    await Promise.all([
+      saveTurn(direct.message, direct.evidence, routePlan.route, direct.model),
+      record({
+        route: routePlan.route,
+        model: direct.model,
+        status: "ok",
+        toolsUsed: direct.toolsUsed,
+      }),
+    ]);
+    verifyClient();
+    return respond({ ...direct, route: routePlan.route });
+  }
+
+  // Only a standalone, unauthenticated question is safe to reuse across conversations.
+  const cKey =
+    config.features.requestDeduplication &&
+    !priorMessages.length &&
+    canUsePublicCache(classification.intent, authContext)
+      ? publicCacheKey(classification.intent, latestUserText, classification.pageService, language)
+      : null;
+  if (cKey) {
+    const cached = await optional(() => getPublicCachedResponse(cKey), null);
+    if (cached?.message) {
+      await record({
         route: "cache",
         model: cached.model || "cache",
-        latencyMs: Date.now() - started,
         cacheHit: true,
         status: "ok",
-        ragChunks: ragChunks.length,
       });
-      return {
-        ...cached,
-        mode: cached.mode || "ai",
-        intent: classification.intent,
-        route: "cache",
-        cacheHit: true,
-        language,
-        conversationId: conversation ? String(conversation._id) : undefined,
-      };
+      verifyClient();
+      return respond({ ...cached, route: "cache", cacheHit: true });
     }
   }
 
-  // Deterministic fallback when Gemini is unconfigured, disabled, or quota-exhausted.
-  if (!config.configured || !health.available) {
+  const health = config.configured
+    ? await optional(() => getAiHealth(userId), { available: false, reason: "unavailable" })
+    : { available: false, reason: config.enabled ? "not_configured" : "disabled" };
+  const complex = routePlan.tier === "reasoning";
+  const contextStarted = Date.now();
+  const contextSignal = AbortSignal.any([
+    requestSignal,
+    AbortSignal.timeout(complex ? 2300 : 3500),
+  ]);
+  const onEmbeddingCall = () => {
+    metrics.embeddingCalls++;
+  };
+  const sourceTypes = getAllowedSourceTypesForIntent(classification.intent);
+  const wantsKnowledge = routePlan.useRag && config.features.rag && sourceTypes.length > 0;
+  if (wantsKnowledge) emit?.({ type: "status", label: "Retrieving Fixit knowledge…" });
+  const [ragChunks, memories] = await Promise.all([
+    wantsKnowledge
+      ? optional(
+          () =>
+            retrieveKnowledge(latestUserText, {
+              limit: complex ? 2 : 3,
+              sourceTypes,
+              useEmbeddings: Boolean(health.available && config.models.embedding),
+              signal: contextSignal,
+              onEmbeddingCall,
+            }),
+          [],
+          contextSignal,
+        )
+      : [],
+    health.available && userId && memoryConsent && config.features.memory
+      ? optional(
+          () =>
+            retrieveRelevantMemories(userId, latestUserText, {
+              limit: 2,
+              signal: contextSignal,
+              onEmbeddingCall,
+            }),
+          [],
+          contextSignal,
+        )
+      : [],
+  ]);
+  metrics.retrievalMs = Date.now() - contextStarted;
+
+  async function deterministic(reason, label, retryAfter) {
+    verifyClient();
     const budget = classification.budget || parseBudgetConstraint(latestUserText);
-    const matched = findMatchingServices(latestUserText, { budget }).slice(0, 3);
-    const evidence = matched.map(buildServiceEvidence);
-    const fallbackMessage = humanizeInternalPaths(
+    const evidence = findMatchingServices(latestUserText, { budget })
+      .slice(0, 3)
+      .map(buildServiceEvidence);
+    const text = humanizeInternalPaths(
       buildDeterministicFallback({
+        message: latestUserText,
         intent: classification.intent,
         language,
         ragChunks,
@@ -663,37 +741,33 @@ export async function runAgentHarness(
         serviceName: classification.pageService,
       }),
     );
-    const finalMessage =
-      health.mode === "limit_reached" || health.mode === "degraded"
-        ? `${health.message}\n\n${fallbackMessage}`
-        : fallbackMessage;
-    await recordAiUsage({
-      userId,
-      requestHash,
-      intent: classification.intent,
+    await record({
       route: "fallback_deterministic",
       model: "deterministic",
-      latencyMs: Date.now() - started,
       fallbackUsed: true,
-      status: health.mode === "limit_reached" ? "rate_limited" : "ok",
+      status: retryAfter ? "rate_limited" : "ok",
       ragChunks: ragChunks.length,
     });
-    return {
+    verifyClient();
+    return respond({
       mode: "fallback",
-      reason: health.reason || "unavailable",
-      retryAfter: health.retryAfter || null,
-      message: finalMessage,
+      model: "deterministic",
+      reason,
+      retryAfter: retryAfter || null,
+      message: label ? label + "\n\n" + text : text,
       evidence,
-      sources: sanitizeSources(filterSupportingCitations(finalMessage, ragChunks)),
-      intent: classification.intent,
+      sources: sanitizeSources(filterSupportingCitations(text, ragChunks)),
       route: "fallback_deterministic",
-      language,
-      conversationId: conversation ? String(conversation._id) : undefined,
-    };
+    });
   }
 
-  // Gemini execution with bounded tool loop.
-  const systemInstruction = buildSystemInstruction({
+  verifyClient();
+  if (!health.available) {
+    return deterministic(health.reason || "unavailable", health.message, health.retryAfter);
+  }
+
+  const boundedChunks = ragChunks.slice(0, complex ? 2 : 3);
+  const instruction = buildSystemInstruction({
     language,
     preferredLanguage: consent?.preferredLanguage || "auto",
     role,
@@ -701,100 +775,113 @@ export async function runAgentHarness(
     responseStyle: classification.responseStyle || "standard",
     pagePath: parsed.pagePath,
     pageService: classification.pageService,
-    summary: conversation?.summary || "",
-    memories,
-    ragChunks,
+    summary: conversation?.summary,
+    memories: memories.slice(0, 2),
+    ragChunks: boundedChunks,
     shareBookings: effectiveShareBookings,
+    compact: complex,
   });
-  const contents = buildGeminiContents(parsed.messages, latestUserText);
+  const baseContents = buildGeminiContents(parsed.messages, latestUserText, { compact: complex });
   const tools = routePlan.useTools
-    ? getGeminiToolDeclarations({ includePrivate: Boolean(userId) })
+    ? getGeminiToolDeclarations().filter(
+        ({ name }) =>
+          ["search_services", "get_service_details", "compare_services"].includes(name) ||
+          (classification.intent === "availability_inquiry" &&
+            name === "check_service_availability"),
+      )
     : [];
-  const evidence = [];
-  const toolsUsed = [];
-  const seenCalls = new Set();
-  let totalInputTokens = 0;
-  let totalOutputTokens = 0;
-  let activeModel = routePlan.tier === "fast" ? config.models.fast : config.models.reasoning;
-  let finalText = "";
-  const deadline = Date.now() + config.limits.requestTimeoutMs;
-  const maxSteps = Math.min(config.limits.maxToolCalls, 5);
+  let streamedAnswer = false;
+  let activeRoute = routePlan.route;
+  let fallbackFrom;
+  const emitDelta = (text) => {
+    if (!text || !emit || clientSignal?.aborted) return;
+    streamedAnswer = true;
+    metrics.firstTokenMs ??= Date.now() - (requestStartedMs ?? started);
+    emit({ type: "delta", text });
+  };
 
-  try {
-    for (let step = 0; step <= maxSteps; step += 1) {
-      if (Date.now() >= deadline || signal?.aborted) {
-        throw new HttpError(504, "The AI request timed out or was cancelled.");
-      }
-      const allowTools = tools.length > 0 && step < maxSteps;
-      let stepResult;
-      if ((parsed.stream && step === maxSteps - 1) || (parsed.stream && !allowTools)) {
-        let streamed = "";
-        for await (const event of generateStream({
-          tier: routePlan.tier || "reasoning",
-          contents,
-          systemInstruction,
-          tools: allowTools ? tools : undefined,
-          toolMode: allowTools ? "AUTO" : "NONE",
-          userId,
-          signal,
-        })) {
-          if (event.type === "delta") {
-            streamed += event.text;
-            emit?.({ type: "delta", text: event.text });
-          } else if (event.type === "complete") {
-            stepResult = event;
-          }
+  async function attempt(tier, declarations, attemptDeadline) {
+    const remaining = attemptDeadline - Date.now();
+    if (remaining <= 0 || requestSignal.aborted)
+      throw new HttpError(504, "The AI request timed out.");
+    const attemptSignal = AbortSignal.any([requestSignal, AbortSignal.timeout(remaining)]);
+    const contents = [...baseContents];
+    const evidence = [];
+    const toolsUsed = [];
+    // One read-only tool round, then one final generation, with no same-model retries.
+    const options = {
+      tier,
+      contents,
+      systemInstruction: instruction,
+      userId,
+      signal: attemptSignal,
+      retry: false,
+      maxOutputTokens: tier === "reasoning" ? 480 : 600,
+      onModelCall: () => {
+        metrics.modelCalls++;
+      },
+    };
+    for (let round = 0; round <= 1; round++) {
+      verifyClient();
+      const allowTools =
+        round === 0 && declarations.length > 0 && attemptDeadline - Date.now() >= 5000;
+      const stepOptions = {
+        ...options,
+        tools: allowTools ? declarations : undefined,
+        toolMode: allowTools ? "AUTO" : "NONE",
+      };
+      const step = await untilAbort(async () => {
+        if (!parsed.stream) return generateText(stepOptions);
+        for await (const event of generateStream(stepOptions)) {
+          if (event.type === "complete") return event;
+          if (event.type === "delta" && !allowTools) emitDelta(event.text);
         }
-        if (!stepResult) {
-          stepResult = {
-            model: activeModel,
-            text: streamed.trim(),
-            functionCalls: [],
-            usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-          };
-        }
-      } else {
-        stepResult = await generateText({
-          tier: routePlan.tier || "reasoning",
-          contents,
-          systemInstruction,
-          tools: allowTools ? tools : undefined,
-          toolMode: allowTools ? "AUTO" : "NONE",
-          userId,
-          signal,
-        });
-      }
-
-      activeModel = stepResult.model || activeModel;
-      totalInputTokens += stepResult.usage?.inputTokens || 0;
-      totalOutputTokens += stepResult.usage?.outputTokens || 0;
-
-      if (!stepResult.functionCalls?.length || !allowTools) {
-        finalText = (stepResult.text || "").trim().slice(0, 4000);
-        if (parsed.stream && finalText && allowTools) {
-          emit?.({ type: "delta", text: finalText });
-        }
-        break;
+      }, attemptSignal);
+      verifyClient();
+      const usage = step?.usage;
+      metrics.inputTokens += usage?.inputTokens || 0;
+      metrics.outputTokens += usage?.outputTokens || 0;
+      metrics.thoughtsTokens += usage?.thoughtsTokens || 0;
+      metrics.totalTokens +=
+        usage?.totalTokens ?? (usage?.inputTokens || 0) + (usage?.outputTokens || 0);
+      if (!allowTools || !step?.functionCalls?.length) {
+        const text = step?.text?.trim().slice(0, 4000);
+        if (!text) throw new HttpError(502, "Google Gemini could not finish an answer.");
+        if (parsed.stream && allowTools) emitDelta(text);
+        return { text, model: step.model, evidence, toolsUsed };
       }
 
-      const callsToRun = stepResult.functionCalls.slice(
-        0,
-        Math.max(1, maxSteps - toolsUsed.length),
-      );
+      // Keep provider thought signatures while returning responses for every proposed call.
       const modelParts = [];
       const responseParts = [];
-      let looped = false;
-      for (const call of callsToRun) {
-        const sig = hashDigest(`${call.name}:${JSON.stringify(call.args || {})}`);
-        if (seenCalls.has(sig)) {
-          looped = true;
-          continue;
+      const seen = new Set();
+      for (const call of step.functionCalls) {
+        const signature = call.name + ":" + JSON.stringify(call.args || {});
+        let result = {
+          ok: false,
+          error: "Additional lookup skipped. Answer using verified context.",
+        };
+        if (
+          !seen.has(signature) &&
+          toolsUsed.length < Math.min(2, config.limits.maxToolCalls) &&
+          declarations.some(({ name }) => name === call.name) &&
+          attemptDeadline - Date.now() >= 3000
+        ) {
+          seen.add(signature);
+          toolsUsed.push(call.name);
+          emit?.({ type: "status", label: getToolStatusLabel(call.name) });
+          const toolSignal = AbortSignal.any([attemptSignal, AbortSignal.timeout(1750)]);
+          result = await optional(
+            () =>
+              executeTool(call.name, call.args, {
+                ...authContext,
+                signal: toolSignal,
+              }),
+            result,
+            toolSignal,
+          );
+          evidence.push(...buildEvidenceFromTool(call.name, result));
         }
-        seenCalls.add(sig);
-        emit?.({ type: "status", label: getToolStatusLabel(call.name) });
-        toolsUsed.push(call.name);
-        const result = await executeTool(call.name, call.args, authContext);
-        evidence.push(...buildEvidenceFromTool(call.name, result));
         modelParts.push(createPartFromFunctionCall(call.name, call.args || {}));
         responseParts.push(
           createPartFromFunctionResponse(
@@ -804,138 +891,132 @@ export async function runAgentHarness(
           ),
         );
       }
-      if (looped && !responseParts.length) {
-        break;
-      }
-      // Preserve rawParts when provided so Gemini thought signatures on tool calls stay intact.
-      const nextModelParts =
-        Array.isArray(stepResult.rawParts) && stepResult.rawParts.length > 0
-          ? stepResult.rawParts
-          : modelParts;
-      contents.push({ role: "model", parts: nextModelParts });
-      contents.push({ role: "user", parts: responseParts });
+      contents.push(
+        { role: "model", parts: step.rawParts?.length ? step.rawParts : modelParts },
+        { role: "user", parts: responseParts },
+      );
     }
+  }
 
-    if (!finalText) {
-      throw new HttpError(502, "Google Gemini could not finish an answer. Please try again.");
+  try {
+    const result = await acquireAiLease(
+      async () => {
+        const finishBy = deadline - RESPONSE_BUFFER_MS;
+        if (cKey) {
+          const cached = await optional(() => getPublicCachedResponse(cKey), null);
+          if (cached?.message) return { cached };
+        }
+        if (!complex) return attempt("fast", tools, finishBy);
+        if (finishBy - Date.now() < FAST_FALLBACK_MS + 1500) {
+          activeRoute = "gemini_fast_fallback";
+          fallbackFrom = config.models.reasoning;
+          return attempt("fast", [], finishBy);
+        }
+        const reasoningDeadline = Math.min(
+          Date.now() + MAX_REASONING_MS,
+          finishBy - FAST_FALLBACK_MS - 400,
+        );
+        try {
+          return await attempt("reasoning", [], reasoningDeadline);
+        } catch (error) {
+          verifyClient();
+          const recoverable =
+            [502, 503, 504].includes(error?.status) || error?.name === "TimeoutError";
+          if (
+            !recoverable ||
+            streamedAnswer ||
+            requestSignal.aborted ||
+            finishBy - Date.now() < FAST_FALLBACK_MS
+          )
+            throw error;
+          activeRoute = "gemini_fast_fallback";
+          fallbackFrom = config.models.reasoning;
+          emit?.({ type: "status", label: "Trying the faster Gemini model…" });
+          return attempt("fast", [], finishBy);
+        }
+      },
+      requestSignal,
+      2000,
+      "high",
+    );
+    verifyClient();
+    if (result.cached) {
+      await record({ route: "cache", model: result.cached.model, cacheHit: true, status: "ok" });
+      return respond({ ...result.cached, route: "cache", cacheHit: true });
     }
-
-    const cleanText = humanizeInternalPaths(finalText);
-    const sources = sanitizeSources(filterSupportingCitations(finalText, ragChunks));
+    const cleanText = humanizeInternalPaths(result.text);
     const payload = {
       mode: "ai",
-      model: activeModel,
+      provider: "google",
+      model: result.model,
       message: cleanText,
-      evidence: evidence.slice(0, 6),
-      sources,
+      evidence: result.evidence.slice(0, 6),
+      sources: sanitizeSources(filterSupportingCitations(result.text, boundedChunks)),
+      ...(fallbackFrom ? { fallbackFrom } : {}),
     };
 
-    if (
+    await Promise.all([
       cKey &&
-      !evidence.some((e) => e.type === "booking_card" || e.type === "availability_card")
+      !fallbackFrom &&
+      !result.evidence.some((e) => ["booking_card", "availability_card"].includes(e.type))
+        ? optional(() =>
+            setPublicCachedResponse(cKey, classification.intent, payload, result.model),
+          )
+        : undefined,
+      saveTurn(result.text, payload.evidence, activeRoute, result.model),
+      record({
+        route: activeRoute,
+        model: result.model,
+        inputTokens: metrics.inputTokens,
+        outputTokens: metrics.outputTokens,
+        totalTokens: metrics.totalTokens,
+        status: "ok",
+        ragChunks: boundedChunks.length,
+        memoryItems: memories.length,
+        toolsUsed: result.toolsUsed,
+        fallbackUsed: Boolean(fallbackFrom),
+      }),
+    ]);
+    // Do not put another embedding request on the response's critical path.
+    if (
+      userId &&
+      memoryConsent &&
+      classification.intent === "maintenance_guidance" &&
+      deadline - Date.now() >= 1000 &&
+      !requestSignal.aborted
     ) {
-      await setPublicCachedResponse(cKey, classification.intent, payload, activeModel);
+      const memorySignal = AbortSignal.any([requestSignal, AbortSignal.timeout(650)]);
+      await optional(
+        () =>
+          saveMemory(userId, {
+            kind: "episodic",
+            key: classification.pageService || "maintenance",
+            content:
+              "Asked about " +
+              (classification.pageService || "home maintenance") +
+              ": " +
+              latestUserText.slice(0, 140),
+            provenance: "conversation_inquiry",
+            importance: 2,
+            signal: memorySignal,
+            withEmbedding: false,
+          }),
+        undefined,
+        memorySignal,
+      );
     }
-
-    if (conversation && userId) {
-      await appendConversationTurn(userId, String(conversation._id), {
-        userMessage: latestUserText,
-        assistantMessage: finalText,
-        evidence: payload.evidence,
-        intent: classification.intent,
-        route: routePlan.route,
-        model: activeModel,
-      }).catch(() => {});
-    }
-
-    if (userId && memoryConsent && classification.intent === "maintenance_guidance") {
-      await saveMemory(userId, {
-        kind: "episodic",
-        key: classification.pageService || "maintenance",
-        content: `Asked about ${classification.pageService || "home maintenance"}: ${latestUserText.slice(0, 140)}`,
-        provenance: "conversation_inquiry",
-        importance: 2,
-        signal,
-      }).catch(() => {});
-    }
-
-    await recordAiUsage({
-      userId,
-      requestHash,
-      intent: classification.intent,
-      route: routePlan.route,
-      model: activeModel,
-      inputTokens: totalInputTokens,
-      outputTokens: totalOutputTokens,
-      totalTokens: totalInputTokens + totalOutputTokens,
-      latencyMs: Date.now() - started,
-      status: "ok",
-      ragChunks: ragChunks.length,
-      memoryItems: memories.length,
-      toolsUsed,
-    });
-
-    return {
-      ...payload,
-      intent: classification.intent,
-      route: routePlan.route,
-      language,
-      conversationId: conversation ? String(conversation._id) : undefined,
-    };
+    verifyClient();
+    return respond({ ...payload, route: activeRoute });
   } catch (error) {
-    // Graceful degradation on quota exhaustion / provider outages (never faking AI).
-    if (error?.status === 429 || error?.status === 503 || error?.status === 504) {
-      await recordAiUsage({
-        userId,
-        requestHash,
-        intent: classification.intent,
-        route: routePlan.route,
-        model: activeModel,
-        latencyMs: Date.now() - started,
-        fallbackUsed: true,
-        status: error.status === 429 ? "rate_limited" : "error",
-        errorCode: String(error.status),
-        ragChunks: ragChunks.length,
-        toolsUsed,
-      });
-      if (error.status === 429) {
-        throw error;
-      }
-      const matched = findMatchingServices(latestUserText).slice(0, 3);
-      return {
-        mode: "fallback",
-        reason: "provider_error",
-        message: `${error.message}\n\n${buildDeterministicFallback({
-          message: latestUserText,
-          intent: classification.intent,
-          language,
-          ragChunks,
-          evidence: matched.map(buildServiceEvidence),
-          serviceName: classification.pageService,
-        })}`,
-        evidence: matched.map(buildServiceEvidence),
-        sources: ragChunks.map((c) => ({
-          sourceId: c.sourceId,
-          title: c.title,
-          href: c.metadata?.href,
-        })),
-        intent: classification.intent,
-        route: "fallback_deterministic",
-        language,
-        conversationId: conversation ? String(conversation._id) : undefined,
-      };
+    verifyClient();
+    if (error?.status === 429) {
+      await record({ route: activeRoute, status: "rate_limited", errorCode: "429" });
+      throw error;
     }
-    await recordAiUsage({
-      userId,
-      requestHash,
-      intent: classification.intent,
-      route: routePlan.route,
-      model: activeModel,
-      latencyMs: Date.now() - started,
-      status: signal?.aborted ? "aborted" : "error",
-      errorCode: String(error?.status || "error"),
-      toolsUsed,
-    });
+    if ([502, 503, 504].includes(error?.status) || error?.name === "TimeoutError") {
+      // A done event replaces any partial answer already displayed with the explicitly labelled fallback.
+      return deterministic("provider_error", "Gemini could not finish this reply in time.");
+    }
     throw error;
   }
 }

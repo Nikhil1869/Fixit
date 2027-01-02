@@ -12,33 +12,34 @@
 
 All variables are **server-only** (never prefix with `NEXT_PUBLIC_`) and bound in [config.js](file:///c:/Users/HP/Downloads/Fixit/Fixit-master/src/lib/ai/config.js):
 
-| Variable                           | Default / Example       | Purpose                                                                      |
-| ---------------------------------- | ----------------------- | ---------------------------------------------------------------------------- |
-| `AI_ENABLED`                       | `true`                  | Master kill switch. Set `false` to run fallback-only immediately.            |
-| `AI_PROVIDER`                      | `google`                | Exclusive provider lock; non-`google` values fail closed.                    |
-| `AI_FREE_TIER_ONLY`                | `true`                  | Blocks `pro`/`ultra`/`paid` model patterns and enforces app-side budgets.    |
-| `AI_ALLOW_PAID_USAGE`              | `false`                 | Must stay `false` to enable Gemini under the free-tier lock.                 |
-| `GEMINI_API_KEY`                   | _(secret)_              | Primary Google AI Studio Free-tier API key.                                  |
-| `GEMINI_FAST_API_KEY`              | _(optional)_            | Optional separated credential for lightweight calls (not for quota evasion). |
-| `GEMINI_EMBEDDING_API_KEY`         | _(optional)_            | Optional separated credential for embeddings.                                |
-| `GEMINI_FAST_MODEL`                | _(verify in AI Studio)_ | Lightweight Flash-Lite model ID for FAQ/pricing/provider/general routes.     |
-| `GEMINI_REASONING_MODEL`           | _(verify in AI Studio)_ | Flash model ID for maintenance/availability/multi-tool routes.               |
-| `GEMINI_EMBEDDING_MODEL`           | _(verify in AI Studio)_ | Optional embedding model ID (`outputDimensionality: 768`).                   |
-| `AI_HARNESS_ENABLED`               | `true`                  | Enables harness orchestration.                                               |
-| `AI_DIRECT_COMMANDS_ENABLED`       | `true`                  | Routes deterministic intents without LLM calls.                              |
-| `AI_MODEL_ROUTING_ENABLED`         | `true`                  | Tiers simple vs complex requests between fast/reasoning models.              |
-| `AI_TOOL_CALLING_ENABLED`          | `true`                  | Enables Gemini function calling over read-only tools.                        |
-| `AI_MEMORY_ENABLED`                | `true`                  | Enables memory layer.                                                        |
-| `AI_PERSISTENT_MEMORY_ENABLED`     | `true`                  | Enables MongoDB conversation/memory persistence.                             |
-| `AI_MEMORY_CONSENT_REQUIRED`       | `true`                  | Requires opt-in before saving/retrieving long-term memories.                 |
-| `AI_CONTEXT_COMPRESSION_ENABLED`   | `true`                  | Enables deterministic rolling summary compression at 10+ messages.           |
-| `AI_RAG_ENABLED`                   | `true`                  | Enables authoritative catalog/policy RAG.                                    |
-| `AI_HYBRID_SEARCH_ENABLED`         | `true`                  | Combines cosine vector similarity with keyword ranking.                      |
-| `AI_EMBEDDING_CACHE_ENABLED`       | `true`                  | Caches unchanged text embeddings in `AiEmbeddingCache`.                      |
-| `AI_QUOTA_MONITORING_ENABLED`      | `true`                  | Writes sanitized metrics to `AiUsageRecord`.                                 |
-| `AI_REQUEST_DEDUPLICATION_ENABLED` | `true`                  | Enables public non-personalized `AiResponseCache`.                           |
-| `AI_MAX_TOOL_CALLS`                | `5`                     | Max tool loop depth (clamped 1–5).                                           |
-| `AI_REQUEST_TIMEOUT_MS`            | `30000`                 | Server-side request deadline in ms (clamped 1,000–35,000).                   |
+| Variable                           | Default / Example       | Purpose                                                                                                                                    |
+| ---------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `AI_ENABLED`                       | `true`                  | Master kill switch. Set `false` to run fallback-only immediately.                                                                          |
+| `AI_PROVIDER`                      | `google`                | Exclusive provider lock; non-`google` values fail closed.                                                                                  |
+| `AI_FREE_TIER_ONLY`                | `true`                  | Blocks `pro`/`ultra`/`paid` model patterns and enforces app-side budgets.                                                                  |
+| `AI_ALLOW_PAID_USAGE`              | `false`                 | Must stay `false` to enable Gemini under the free-tier lock.                                                                               |
+| `GEMINI_API_KEY`                   | _(secret)_              | Primary Google AI Studio Free-tier API key.                                                                                                |
+| `GEMINI_FAST_API_KEY`              | _(optional)_            | Optional separated credential for lightweight calls (not for quota evasion).                                                               |
+| `GEMINI_EMBEDDING_API_KEY`         | _(optional)_            | Optional separated credential for embeddings.                                                                                              |
+| `GEMINI_FAST_MODEL`                | _(verify in AI Studio)_ | Lightweight Flash-Lite model ID for FAQ/pricing/provider/general routes.                                                                   |
+| `GEMINI_REASONING_MODEL`           | _(verify in AI Studio)_ | Flash model ID for maintenance/availability/multi-tool routes.                                                                             |
+| `GEMINI_EMBEDDING_MODEL`           | _(verify in AI Studio)_ | Optional embedding model ID (`outputDimensionality: 768`).                                                                                 |
+| `AI_HARNESS_ENABLED`               | `true`                  | Enables harness orchestration.                                                                                                             |
+| `AI_DIRECT_COMMANDS_ENABLED`       | `true`                  | Routes deterministic intents without LLM calls.                                                                                            |
+| `AI_MODEL_ROUTING_ENABLED`         | `true`                  | Tiers simple vs complex requests between fast/reasoning models.                                                                            |
+| `AI_INTERACTIVE_REASONING_ENABLED` | `true`                  | Allows one bounded reasoning attempt for complex multi-service planning. Set to `false` to route all interactive generation to Flash-Lite. |
+| `AI_TOOL_CALLING_ENABLED`          | `true`                  | Enables Gemini function calling over read-only tools.                                                                                      |
+| `AI_MEMORY_ENABLED`                | `true`                  | Enables memory layer.                                                                                                                      |
+| `AI_PERSISTENT_MEMORY_ENABLED`     | `true`                  | Enables MongoDB conversation/memory persistence.                                                                                           |
+| `AI_MEMORY_CONSENT_REQUIRED`       | `true`                  | Requires opt-in before saving/retrieving long-term memories.                                                                               |
+| `AI_CONTEXT_COMPRESSION_ENABLED`   | `true`                  | Enables deterministic rolling summary compression at 10+ messages.                                                                         |
+| `AI_RAG_ENABLED`                   | `true`                  | Enables authoritative catalog/policy RAG.                                                                                                  |
+| `AI_HYBRID_SEARCH_ENABLED`         | `true`                  | Combines cosine vector similarity with keyword ranking.                                                                                    |
+| `AI_EMBEDDING_CACHE_ENABLED`       | `true`                  | Caches unchanged text embeddings in `AiEmbeddingCache`.                                                                                    |
+| `AI_QUOTA_MONITORING_ENABLED`      | `true`                  | Writes sanitized metrics to `AiUsageRecord`.                                                                                               |
+| `AI_REQUEST_DEDUPLICATION_ENABLED` | `true`                  | Enables public non-personalized `AiResponseCache`.                                                                                         |
+| `AI_MAX_TOOL_CALLS`                | `5`                     | Max tool loop depth (clamped 1–5).                                                                                                         |
+| `AI_REQUEST_TIMEOUT_MS`            | `30000`                 | Server-side request deadline in ms (clamped 1,000–35,000).                                                                                 |
 
 > Remove legacy Vercel env vars (`GROQ_API_KEY`, `AI_MODEL`, `AI_BASE_URL`, `AI_FREE_PLAN_CONFIRMED`) only **after** verifying the new Gemini deployment live.
 

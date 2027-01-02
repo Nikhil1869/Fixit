@@ -401,7 +401,13 @@ export default function Chatbot({ signedIn = false, role = "guest" }) {
           role: m.role,
           content: m.content,
           evidence: m.evidence || [],
-          mode: m.model === "deterministic" ? "fallback" : "ai",
+          mode:
+            m.model === "deterministic"
+              ? "fallback"
+              : m.model?.startsWith("gemini-")
+                ? "ai"
+                : "direct",
+          model: m.model,
         })),
       );
       setFailed("");
@@ -529,6 +535,7 @@ export default function Chatbot({ signedIn = false, role = "guest" }) {
 
         while (true) {
           const { done, value } = await reader.read();
+          if (active.current !== controller) return;
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
           const frames = buffer.split("\n\n");
@@ -584,6 +591,7 @@ export default function Chatbot({ signedIn = false, role = "guest" }) {
                 sources: donePayload.sources || [],
                 suggestions: donePayload.suggestions || [],
                 mode: donePayload.mode || "ai",
+                model: donePayload.model,
               },
             ].slice(-12),
           );
@@ -628,6 +636,7 @@ export default function Chatbot({ signedIn = false, role = "guest" }) {
             sources: data.sources || [],
             suggestions: data.suggestions || [],
             mode: data.mode || "ai",
+            model: data.model,
           },
         ].slice(-12),
       );
@@ -941,6 +950,9 @@ export default function Chatbot({ signedIn = false, role = "guest" }) {
                   <span className="sr-only">{message.role === "user" ? "You" : "Assistant"}: </span>
                   {message.role === "assistant" && message.mode === "fallback" && (
                     <span className="chat-mode-tag">Fixit data fallback (not AI)</span>
+                  )}
+                  {message.role === "assistant" && message.mode === "ai" && message.model && (
+                    <span className="chat-mode-tag">{message.model}</span>
                   )}
                   <FormattedMessage text={message.content} />
                   {message.role === "assistant" && (

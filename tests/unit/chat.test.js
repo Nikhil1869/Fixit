@@ -59,7 +59,14 @@ vi.mock("@/lib/ai/tools", async () => {
 import { GET, POST } from "@/app/api/chat/route";
 import { chatRequestSchema, runAgentHarness } from "@/lib/ai/harness";
 import { generateStream, generateText } from "@/lib/ai/gateway";
-import { getAiHealth, getPublicCachedResponse, setPublicCachedResponse } from "@/lib/ai/quota";
+import {
+  getAiHealth,
+  getPublicCachedResponse,
+  makeQuotaError,
+  setPublicCachedResponse,
+} from "@/lib/ai/quota";
+import { retrieveKnowledge } from "@/lib/ai/rag";
+import { HttpError } from "@/lib/http";
 import { executeTool } from "@/lib/ai/tools";
 import conversations from "../fixtures/chat-conversations.json";
 
@@ -73,6 +80,8 @@ const request = (input = body(), headers = {}) =>
     headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify(input),
   });
+const complexPlanning =
+  "Plan the sequence for a plumber and a carpenter repairing a cupboard after a leak.";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -83,6 +92,8 @@ beforeEach(() => {
   vi.stubEnv("GEMINI_API_KEY", "test-only-gemini-key-00001");
   vi.stubEnv("GEMINI_FAST_MODEL", "gemini-flash-lite-test");
   vi.stubEnv("GEMINI_REASONING_MODEL", "gemini-flash-test");
+  vi.stubEnv("AI_INTERACTIVE_REASONING_ENABLED", "true");
+  vi.stubEnv("AI_MODEL_ROUTING_ENABLED", "true");
   getAiHealth.mockResolvedValue({ available: true, mode: "ai" });
   getPublicCachedResponse.mockResolvedValue(null);
   generateText.mockResolvedValue({
@@ -162,8 +173,10 @@ describe("Fixit AI harness and /api/chat (mocked Gemini)", () => {
       .mockResolvedValueOnce({
         model: "gemini-flash-test",
         text: "",
-        functionCalls: [{ name: "get_service_details", args: { service: "Plumber" }, id: "c1" }],
-        rawParts: [{ functionCall: { name: "get_service_details", args: { service: "Plumber" } } }],
+        functionCalls: [
+          { name: "get_service_details", args: { service: "Plumber" }, id: "c1" },
+          { name: "get_service_details", args: { service: "Plumber" }, id: "c2" },
+        ],
         usage: { inputTokens: 90, outputTokens: 15, totalTokens: 105 },
       })
       .mockResolvedValueOnce({
@@ -196,6 +209,109 @@ describe("Fixit AI harness and /api/chat (mocked Gemini)", () => {
     expect(res.mode).toBe("ai");
     expect(res.evidence[0].type).toBe("service_card");
     expect(setPublicCachedResponse).not.toHaveBeenCalled();
+    expect(executeTool).toHaveBeenCalledOnce();
+    expect(generateText).toHaveBeenCalledTimes(2);
+    expect(generateText.mock.calls[1][0]).toMatchObject({ toolMode: "NONE", retry: false });
+  });
+
+  it("reserves one bounded Flash-Lite recovery and labels its actual model and usage", async () => {
+    generateText
+      .mockImplementationOnce(({ onModelCall }) => {
+        onModelCall();
+        throw new HttpError(504, "Simulated slow reasoning");
+      })
+      .mockImplementationOnce(({ onModelCall }) => {
+        onModelCall();
+        return {
+          model: "gemini-flash-lite-test",
+          text: "Arrange the plumbing before repairing the cupboard.",
+          usage: { inputTokens: 275, outputTokens: 19, totalTokens: 294 },
+        };
+      });
+    const result = await runAgentHarness(body(complexPlanning));
+    expect(result).toMatchObject({
+      mode: "ai",
+      provider: "google",
+      route: "gemini_fast_fallback",
+      model: "gemini-flash-lite-test",
+      fallbackFrom: "gemini-flash-test",
+      metrics: { modelCalls: 2, totalTokens: 294 },
+    });
+    expect(generateText.mock.calls.map(([call]) => call.tier)).toEqual(["reasoning", "fast"]);
+    expect(generateText.mock.calls[0][0]).toMatchObject({
+      toolMode: "NONE",
+      maxOutputTokens: 480,
+      retry: false,
+    });
+    expect(retrieveKnowledge).toHaveBeenCalledWith(
+      complexPlanning,
+      expect.objectContaining({ limit: 2 }),
+    );
+  });
+
+  it("falls back deterministically when there is no time left for a second model", async () => {
+    generateText.mockRejectedValueOnce(new HttpError(504, "Synthetic fast timeout"));
+    const result = await runAgentHarness(body(complexPlanning), { deadlineMs: Date.now() + 4000 });
+    expect(result).toMatchObject({ mode: "fallback", model: "deterministic" });
+    expect(result.provider).toBeUndefined();
+    expect(generateText).toHaveBeenCalledOnce();
+    expect(generateText.mock.calls[0][0].tier).toBe("fast");
+  });
+
+  it("aborts a slow reasoning dispatch early enough to complete the faster fallback", async () => {
+    generateText.mockImplementationOnce(({ signal, onModelCall }) => {
+      onModelCall();
+      return new Promise((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+      );
+    });
+    const result = await runAgentHarness(body(complexPlanning), { deadlineMs: Date.now() + 8500 });
+    expect(result).toMatchObject({
+      mode: "ai",
+      route: "gemini_fast_fallback",
+      model: "gemini-flash-lite-test",
+    });
+    expect(generateText.mock.calls[0][0].signal.aborted).toBe(true);
+    expect(generateText.mock.calls.map(([call]) => call.tier)).toEqual(["reasoning", "fast"]);
+  });
+
+  it("preserves the upstream 429 and never dispatches a fallback model", async () => {
+    generateText.mockRejectedValueOnce(makeQuotaError(23, "provider_limit"));
+    const response = await POST(request(body(complexPlanning)));
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("23");
+    expect(await response.json()).toMatchObject({
+      mode: "limit_reached",
+      reason: "provider_limit",
+    });
+    expect(generateText).toHaveBeenCalledOnce();
+  });
+
+  it("does not switch models after emitting reasoning text", async () => {
+    generateStream.mockImplementationOnce(async function* () {
+      yield { type: "delta", text: "Start with the plumber." };
+      throw new HttpError(504, "Simulated interruption");
+    });
+    const emit = vi.fn();
+    const result = await runAgentHarness(body(complexPlanning, { stream: true }), { emit });
+    expect(emit).toHaveBeenCalledWith({ type: "delta", text: "Start with the plumber." });
+    expect(result).toMatchObject({ mode: "fallback", model: "deterministic" });
+    expect(generateStream).toHaveBeenCalledOnce();
+  });
+
+  it("prevents fallback or a new model request when the client stops active generation", async () => {
+    const client = new AbortController();
+    generateText.mockImplementationOnce(
+      ({ signal }) =>
+        new Promise((_, reject) => {
+          client.abort();
+          reject(signal.reason);
+        }),
+    );
+    await expect(
+      runAgentHarness(body(complexPlanning), { clientSignal: client.signal }),
+    ).rejects.toMatchObject({ status: 499 });
+    expect(generateText).toHaveBeenCalledOnce();
   });
 
   it("uses public cache for anonymous FAQ queries and never caches authenticated queries", async () => {

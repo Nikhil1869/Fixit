@@ -157,6 +157,59 @@ test("unconfigured Gemini uses honest deterministic fallback mode (no fake AI)",
   await expect(dialog.getByText(/112/)).toBeVisible();
 });
 
+test("Stop aborts a pending reply and prevents it overwriting the next model-labelled reply", async ({
+  page,
+}) => {
+  let finishSlow;
+  const slow = new Promise((resolve) => {
+    finishSlow = resolve;
+  });
+  const submissions = [];
+  await page.route("**/api/chat", async (route) => {
+    if (route.request().method() === "GET")
+      return route.fulfill({ json: { available: true, mode: "ai" } });
+    const prompt = route.request().postDataJSON().messages.at(-1).content;
+    submissions.push(prompt);
+    const first = prompt === "Plan a complex maintenance sequence";
+    if (first) await slow;
+    return route
+      .fulfill({
+        contentType: "text/event-stream",
+        body: sseBody([
+          [
+            "done",
+            {
+              mode: "ai",
+              model: first ? "gemini-helium" : "gemini-3.1-flash-lite",
+              message: first ? "Old reasoning reply" : "Current fast reply",
+            },
+          ],
+        ]),
+      })
+      .catch(() => {});
+  });
+  try {
+    await page.goto("/");
+    await page.getByRole("button", { name: "Open Fixit assistant" }).click();
+    const dialog = page.getByRole("dialog", { name: "Fixit assistant" });
+    const input = dialog.getByLabel("Message to Fixit assistant");
+    await input.fill("Plan a complex maintenance sequence");
+    await input.press("Enter");
+    await expect.poll(() => submissions.length).toBe(1);
+    await dialog.getByRole("button", { name: "Stop generation" }).click();
+    await expect(input).toBeFocused();
+    await input.fill("Give me a short answer");
+    await input.press("Enter");
+    await expect(dialog.getByText("Current fast reply", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("gemini-3.1-flash-lite", { exact: true })).toBeVisible();
+    finishSlow();
+    await expect(dialog.getByText("Old reasoning reply", { exact: true })).toHaveCount(0);
+    expect(submissions).toHaveLength(2);
+  } finally {
+    finishSlow();
+  }
+});
+
 test("usage limit warns before typing, links to service disclosures, and disables futile retries", async ({
   page,
 }) => {

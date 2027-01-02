@@ -4,7 +4,7 @@ import { dbConnect } from "@/lib/mongo";
 import { User } from "@/model/user-model";
 import { errorResponse, HttpError, readJson } from "@/lib/http";
 import { getAiConfig, getPublicAiCapabilities } from "@/lib/ai/config";
-import { acquireAiLease, getAiHealth, QUOTA_MESSAGE } from "@/lib/ai/quota";
+import { getAiHealth, QUOTA_MESSAGE } from "@/lib/ai/quota";
 import { chatRequestSchema, runAgentHarness } from "@/lib/ai/harness";
 
 export const runtime = "nodejs";
@@ -62,7 +62,7 @@ export async function GET() {
 export async function POST(request) {
   const requestId = randomUUID();
   const startedAt = Date.now();
-  const logOutcome = (status, mode, route) => {
+  const logOutcome = (status, mode, route, result) => {
     console.info(
       JSON.stringify({
         event: "ai_chat_request",
@@ -71,6 +71,9 @@ export async function POST(request) {
         mode,
         route,
         latencyMs: Date.now() - startedAt,
+        model: result?.model,
+        fallbackFrom: result?.fallbackFrom,
+        metrics: result?.metrics,
       }),
     );
   };
@@ -95,24 +98,32 @@ export async function POST(request) {
   const wantsStream =
     Boolean(input.stream) || (request.headers.get("accept") || "").includes("text/event-stream");
   const config = getAiConfig();
-  const signal = AbortSignal.any([
-    request.signal,
-    AbortSignal.timeout(config.limits.requestTimeoutMs),
-  ]);
-
-  let identity = { userId: null, role: "guest" };
-  try {
-    await dbConnect();
-    identity = await resolveSessionIdentity();
-  } catch {
-    // Allow graceful fallback response even when database is temporarily unreachable.
-  }
+  const deadlineMs = startedAt + config.limits.requestTimeoutMs;
+  const run = async (clientSignal, emit) => {
+    let identity = { userId: null, role: "guest" };
+    try {
+      await dbConnect();
+      if (!clientSignal.aborted) identity = await resolveSessionIdentity();
+    } catch {
+      // Allow graceful fallback response even when database is temporarily unreachable.
+    }
+    return runAgentHarness(
+      { ...input, stream: wantsStream },
+      { ...identity, clientSignal, deadlineMs, emit, requestStartedMs: startedAt },
+    );
+  };
 
   if (wantsStream) {
     const encoder = new TextEncoder();
+    const cancelled = new AbortController();
+    const clientSignal = AbortSignal.any([request.signal, cancelled.signal]);
     const stream = new ReadableStream({
+      cancel() {
+        cancelled.abort();
+      },
       async start(controller) {
         const sendEvent = (event, payload) => {
+          if (clientSignal.aborted) return;
           try {
             controller.enqueue(
               encoder.encode(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`),
@@ -122,26 +133,13 @@ export async function POST(request) {
           }
         };
         try {
-          const result = await acquireAiLease(
-            () =>
-              runAgentHarness(
-                { ...input, stream: true },
-                {
-                  userId: identity.userId,
-                  role: identity.role,
-                  signal,
-                  emit: (ev) => {
-                    if (ev.type === "status") sendEvent("status", { label: ev.label });
-                    else if (ev.type === "delta") sendEvent("delta", { text: ev.text });
-                  },
-                },
-              ),
-            signal,
-            8000,
-            "high",
-          );
+          sendEvent("status", { label: "Preparing your request…" });
+          const result = await run(clientSignal, (ev) => {
+            if (ev.type === "status") sendEvent("status", { label: ev.label });
+            else if (ev.type === "delta") sendEvent("delta", { text: ev.text });
+          });
           sendEvent("done", result);
-          logOutcome(200, result.mode, result.route);
+          logOutcome(200, result.mode, result.route, result);
         } catch (error) {
           const status = error?.status || 503;
           logOutcome(status, "error", "stream");
@@ -171,23 +169,14 @@ export async function POST(request) {
       headers: {
         "Content-Type": "text/event-stream; charset=utf-8",
         "Cache-Control": "private, no-cache, no-transform",
-        Connection: "keep-alive",
         "x-request-id": requestId,
       },
     });
   }
 
   try {
-    const result = await acquireAiLease(
-      () =>
-        runAgentHarness(input, {
-          userId: identity.userId,
-          role: identity.role,
-          signal,
-        }),
-      signal,
-    );
-    logOutcome(200, result.mode, result.route);
+    const result = await run(request.signal);
+    logOutcome(200, result.mode, result.route, result);
     return Response.json(result, { headers: { ...jsonHeaders, "x-request-id": requestId } });
   } catch (error) {
     if (error?.status === 429) {
